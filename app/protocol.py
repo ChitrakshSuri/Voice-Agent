@@ -24,9 +24,16 @@ class State(BaseModel):
 
 class Transcript(BaseModel):
     type: Literal["transcript"] = "transcript"
-    role: Literal["user", "agent"]
     text: str
-    is_final: bool = True
+    final: bool  # False = interim (may still change), True = settled
+    role: Literal["user", "agent"] = "user"
+
+
+class Error(BaseModel):
+    """Something the user should know about (provider down, limit reached)."""
+    type: Literal["error"] = "error"
+    code: str
+    message: str
 
 
 class Vad(BaseModel):
@@ -41,7 +48,7 @@ class ClearAudio(BaseModel):
 
 
 ControlMessage = Annotated[
-    Union[Ping, Pong, State, Transcript, Vad, ClearAudio], Field(discriminator="type")
+    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, Error], Field(discriminator="type")
 ]
 _adapter: TypeAdapter = TypeAdapter(ControlMessage)
 

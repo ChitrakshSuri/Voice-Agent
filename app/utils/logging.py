@@ -36,6 +36,8 @@ def setup_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level.upper())
+    # websockets logs request headers (incl. Authorization) at DEBUG: never allow that.
+    logging.getLogger("websockets").setLevel(max(logging.WARNING, root.level))
     # Route uvicorn's own logs through the same JSON handler.
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         lg = logging.getLogger(name)

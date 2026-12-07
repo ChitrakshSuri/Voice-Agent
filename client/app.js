@@ -3,6 +3,12 @@ import { PcmPlayer } from './player.js';
 const PING_INTERVAL_MS = 10_000;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 10_000;
+// Server close codes that mean "stop": reconnecting would defeat the idle/session/audio limits.
+const TERMINAL_CLOSE = {
+  4408: 'Disconnected: no audio received (idle).',
+  4409: 'Session time limit reached. Press Start to begin a new session.',
+  4410: 'Audio limit for this session reached. Press Start to begin a new session.',
+};
 const MAX_BUFFERED_BYTES = 256 * 1024; // drop mic frames rather than build a backlog
 
 const $ = (id) => document.getElementById(id);
@@ -36,7 +42,7 @@ function renderStats() {
     `${s.framesSent} frames sent (${s.framesDropped} dropped), ${(s.bytesIn / 1024).toFixed(1)} KiB received` +
     ` @ ${s.ctx ? s.ctx.sampleRate : '?'} Hz -> 16000 Hz`;
 }
-function addTranscript({ role, text, is_final = true }) {
+function addTranscript({ role = 'user', text, final = true }) {
   if (typeof text !== 'string') return;
   let el = s.interim[role];
   if (!el) {
@@ -49,7 +55,7 @@ function addTranscript({ role, text, is_final = true }) {
     s.interim[role] = el;
   }
   el.lastChild.textContent = text; // textContent, never innerHTML: transcript is untrusted
-  if (is_final) {
+  if (final) {
     el.classList.remove('interim');
     delete s.interim[role];
   }
@@ -90,7 +96,14 @@ function connect() {
     me.pingTimer = setInterval(heartbeat, PING_INTERVAL_MS);
   };
   ws.onmessage = (ev) => onServerMessage(me, ev.data);
-  ws.onclose = () => handleSocketLoss(me, ws);
+  ws.onclose = (ev) => {
+    if (s === me && me.ws === ws && TERMINAL_CLOSE[ev.code]) {
+      showError(TERMINAL_CLOSE[ev.code]);
+      stop();
+      return;
+    }
+    handleSocketLoss(me, ws);
+  };
   ws.onerror = () => { /* onclose always follows; handled there */ };
 }
 
@@ -152,6 +165,9 @@ function onServerMessage(me, data) {
       break;
     case 'transcript':
       addTranscript(msg);
+      break;
+    case 'error':
+      if (typeof msg.message === 'string') showError(msg.message);
       break;
     case 'clear_audio':
       me.player.flush();

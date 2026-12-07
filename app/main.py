@@ -1,12 +1,15 @@
 """FastAPI entry point. Run with: uvicorn app.main:app --reload"""
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Callable
 
 from fastapi import FastAPI, WebSocket
 from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
 from app.pipeline.vad_model import SileroModel
+from app.providers.stt_base import STTProvider
+from app.providers.stt_deepgram import DeepgramConfig, DeepgramSTT
 from app.session import Session
 from app.utils.logging import get_logger, setup_logging
 
@@ -26,10 +29,22 @@ class NoCacheStaticFiles(StaticFiles):
         return response
 
 
-def create_app(settings: Settings | None = None, vad_model: SileroModel | None = None) -> FastAPI:
-    """`vad_model` can be injected (tests pass a fake); otherwise it's loaded at startup."""
+def create_app(
+    settings: Settings | None = None,
+    vad_model: SileroModel | None = None,
+    stt_factory: Callable[[], STTProvider] | None = None,
+) -> FastAPI:
+    """`vad_model` / `stt_factory` can be injected (tests pass fakes); otherwise they're built
+    from settings. A factory (not an instance) because every session needs its own connection."""
     settings = settings or get_settings()
     setup_logging(settings.log_level)
+
+    if stt_factory is None and settings.stt_enabled:
+        if settings.deepgram_api_key.get_secret_value():
+            cfg = DeepgramConfig.from_settings(settings)
+            stt_factory = lambda: DeepgramSTT(cfg)  # noqa: E731
+        else:
+            log.warning("stt_disabled", extra={"reason": "DEEPGRAM_API_KEY is not set"})
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -49,7 +64,7 @@ def create_app(settings: Settings | None = None, vad_model: SileroModel | None =
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
-        session = Session(ws, settings, vad_model=app.state.vad_model)
+        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory)
         await session.start()
         try:
             await session.run()

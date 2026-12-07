@@ -29,6 +29,27 @@ class Settings(BaseSettings):
     vad_slow_inference_ms: float = 10.0  # warn if one chunk takes longer than this
     vad_inference_in_thread: bool = False  # True: run ONNX in a worker thread (many sessions)
 
+    # --- STT (Deepgram live, Nova-3) ---
+    stt_enabled: bool = True  # also needs DEEPGRAM_API_KEY and the VAD model
+    deepgram_url: str = "wss://api.deepgram.com/v1/listen"
+    deepgram_model: str = "nova-3"
+    # "multi" = Nova-3 code-switching (best for Hinglish). Or a single language: en, en-IN, hi ...
+    deepgram_language: str = "multi"
+    deepgram_language_hints: str = "en,hi"  # comma-separated; only used when language is "multi"
+    deepgram_endpointing_ms: int = 300  # Deepgram's own pause detection (docs suggest 100 for multi)
+    deepgram_utterance_end_ms: int = 1000  # 0 = off; Deepgram minimum is 1000
+    deepgram_smart_format: bool = True
+    stt_gating: bool = True  # send audio only from speech_start (+pre-roll) to speech_end (+tail)
+    stt_gate_tail_ms: float = 200
+    stt_buffer_max_s: float = 10.0  # audio kept while (re)connecting; oldest dropped beyond this
+    stt_max_reconnects: int = 5
+    turn_stt_timeout_ms: float = 1500  # max wait for the final transcript after end of speech
+    log_transcripts: bool = True  # transcripts are personal data: set false in production
+
+    # --- Safety limits (a forgotten browser tab must not burn credits) ---
+    max_session_s: float = 1800  # 30 min; 0 = unlimited
+    stt_max_audio_s: float = 900  # seconds of audio sent to STT per session; 0 = unlimited
+
 
 @lru_cache
 def get_settings() -> Settings:

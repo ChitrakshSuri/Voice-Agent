@@ -70,3 +70,27 @@ docker compose run --rm app pytest -q -s tests/test_vad_wav.py   # prints detect
 Browser: open <http://localhost:8001>, Start, talk. The pill next to the meter flips Silent/Speaking about 150-200 ms after you start, and back about half a second after you stop. Logs: `speech_start`, `barge_in_speech`, `speech_end` (with `onset_ms`, `utterance_ms`), and `vad_stats` on disconnect.
 
 `tests/fixtures/speech_test.wav` is a personal recording and is git-ignored. For the ground-truth check, add `tests/fixtures/speech_test.expected.json`: `{"tolerance_ms": 300, "segments": [[start_s, end_s], ...]}`.
+
+## Phase 4: Streaming speech-to-text (Deepgram Nova-3)
+
+**Docs used** (developers.deepgram.com, read 2026-12-08): live streaming getting-started, Finalize, Audio Keep Alive, Close Stream, Utterance End, Endpointing, Interim results, Multilingual Codeswitching, Nova-3 language prompting, models & languages, "Recovering from connection errors". Implemented against the raw WebSocket protocol with the async `websockets` library (Deepgram's SDK is thread-based).
+
+**Chosen:** endpoint `wss://api.deepgram.com/v1/listen`, `model=nova-3` (Deepgram's Flux model has its own turn detection and `/v2/listen`; we run our own VAD + turn detector, so Nova-3). Parameters: `encoding=linear16 sample_rate=16000 channels=1 interim_results=true endpointing=300 utterance_end_ms=1000 smart_format=true`, plus `language` and (for `multi`) `language_hint` values. Auth is the `Authorization: Token` header; the key is never in the URL or logs. Control messages: `KeepAlive` (server closes after ~12 s of silence; we send when idle >= 3 s), `Finalize` at every speech_end, `CloseStream` on close.
+
+**Hinglish.** `hi-Latn` (romanised Hindi) does not exist for Nova-3 (only older models). Options: `multi` (code-switching, with `language_hint=en` and `hi`), `hi`, or `en-IN`. Tried on a 20 s recording of mixed English/Hindi speech: `en-IN` was clearly worst (mangled the Hindi, dropped words); `hi` and `multi` both gave Devanagari for Hindi and Latin for English, `hi` got a proper noun right that `multi` missed. Default is `DEEPGRAM_LANGUAGE=multi` (the documented code-switching mode, robust if someone speaks only English); try `hi` if Hindi words matter most. Hindi comes back in Devanagari script, not romanised. One speaker, one sample: judge on your own voice.
+
+**Flow:** speech_start -> gate opens and the 300 ms pre-roll is flushed to Deepgram -> speech_end -> `Finalize` -> gate closes 200 ms later (KeepAlive keeps the connection warm; nothing is billed while closed). `STT_GATING=false` streams continuously. Audio arriving while (re)connecting is buffered (bounded by `STT_BUFFER_MAX_S`, oldest dropped) and replayed at <= 1.2x real time. Reconnect uses exponential backoff; an invalid key is fatal and not retried.
+
+**Turn detection** (`pipeline/turn_detector.py`): a turn ends when VAD silence (500 ms) has passed AND Deepgram's final transcript for that speech arrived (final flagged `from_finalize`/`speech_final`, or `UtteranceEnd`), with a `TURN_STT_TIMEOUT_MS` (1500) fallback. Speech that resumes before the turn ends merges into the same turn; empty transcripts are ignored. Log event `turn_end` carries `speech_end_to_final_ms` (the latency metric) and the turn count; `stt_stats` at disconnect has total turns and audio seconds sent.
+
+**Safety limits:** `MAX_SESSION_S` (1800) and `STT_MAX_AUDIO_S` (900, audio actually sent to Deepgram). On a limit the server sends `{"type":"error",...}` and closes with 4409/4410; the browser does not auto-reconnect on 4408/4409/4410. `0` disables a limit.
+
+### Test
+
+```bash
+docker compose up --build        # needs DEEPGRAM_API_KEY in .env
+docker compose run --rm app pytest -q                      # 79 tests; the live one runs only if the key is set
+docker compose run --rm -e LIVE_SECONDS=20 app pytest -q -s tests/test_stt_live.py   # prints the transcript
+```
+
+Browser: open <http://localhost:8001>, Start, speak. Grey lines are interim guesses, they turn black when final. Logs: `stt_connecting` / `stt_connected` (before you speak), `speech_start`, `transcript`, `speech_end`, `turn_end`.

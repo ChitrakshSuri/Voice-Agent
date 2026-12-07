@@ -3,6 +3,7 @@ uvicorn[standard]==0.56.0
 pydantic-settings==2.16.4
 onnxruntime==1.32.0   # CPU-only, no PyTorch
 numpy==2.5.5
+websockets==17.4      # async client for Deepgram's live WebSocket (uvicorn also uses it)
 # Test dependencies (httpx is required by FastAPI's TestClient)
 pytest==9.2.0
 httpx2
