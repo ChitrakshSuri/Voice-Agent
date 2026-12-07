@@ -9,7 +9,7 @@ const $ = (id) => document.getElementById(id);
 const ui = {
   toggle: $('toggle'), echo: $('echo'), echoWarn: $('echoWarn'), error: $('error'),
   meter: $('meter'), dot: $('dot'), conn: $('conn'), agent: $('agent'),
-  rtt: $('rtt'), stats: $('stats'), transcript: $('transcript'),
+  rtt: $('rtt'), stats: $('stats'), transcript: $('transcript'), vad: $('vad'),
 };
 
 // Everything that must be cleaned up on Stop lives in this object.
@@ -24,6 +24,10 @@ const newSession = () => ({
 function setConn(text, kind = '') {
   ui.conn.textContent = text;
   ui.dot.className = 'dot ' + kind;
+}
+function setSpeaking(on) {
+  ui.vad.textContent = on ? 'Speaking' : 'Silent';
+  ui.vad.classList.toggle('speaking', on);
 }
 function showError(msg) { ui.error.textContent = msg || ''; }
 function renderStats() {
@@ -96,6 +100,7 @@ function handleSocketLoss(me, ws) {
   me.pingTimer = null;
   me.pingSentAt = null;
   ui.rtt.textContent = '-';
+  setSpeaking(false); // a new connection starts with a fresh server-side VAD
   const delay = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** me.attempt) * (0.8 + Math.random() * 0.4);
   me.attempt++;
   setConn(`Reconnecting in ${(delay / 1000).toFixed(1)}s…`, 'wait');
@@ -141,6 +146,9 @@ function onServerMessage(me, data) {
       break;
     case 'state':
       if (typeof msg.state === 'string') ui.agent.textContent = msg.state;
+      break;
+    case 'vad':
+      setSpeaking(msg.speaking === true);
       break;
     case 'transcript':
       addTranscript(msg);
@@ -229,6 +237,7 @@ function stop() {
   ui.meter.style.width = '0';
   ui.agent.textContent = '-';
   ui.rtt.textContent = '-';
+  setSpeaking(false);
   setConn('Disconnected');
   renderStats();
 }

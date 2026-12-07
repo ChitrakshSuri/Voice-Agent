@@ -29,13 +29,19 @@ class Transcript(BaseModel):
     is_final: bool = True
 
 
+class Vad(BaseModel):
+    """Server tells the browser whether it currently hears the user speaking."""
+    type: Literal["vad"] = "vad"
+    speaking: bool
+
+
 class ClearAudio(BaseModel):
     """Server tells the browser to drop queued playback audio (barge-in)."""
     type: Literal["clear_audio"] = "clear_audio"
 
 
 ControlMessage = Annotated[
-    Union[Ping, Pong, State, Transcript, ClearAudio], Field(discriminator="type")
+    Union[Ping, Pong, State, Transcript, Vad, ClearAudio], Field(discriminator="type")
 ]
 _adapter: TypeAdapter = TypeAdapter(ControlMessage)
 

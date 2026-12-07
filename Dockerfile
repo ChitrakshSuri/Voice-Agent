@@ -7,6 +7,10 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Fetch the VAD model at BUILD time (pinned + checksum-verified): fast start, works offline.
+COPY scripts/download_model.py scripts/download_model.py
+RUN python scripts/download_model.py models/silero_vad.onnx
+
 COPY . .
 RUN useradd --create-home appuser && chown -R appuser /srv
 USER appuser

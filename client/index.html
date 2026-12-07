@@ -19,8 +19,12 @@
     dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
     .dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: #9ca3af; margin-right: .4rem; }
     .dot.on { background: var(--ok); } .dot.wait { background: #f59e0b; }
-    .meter { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; margin-top: 1rem; }
+    .level-row { display: flex; align-items: center; gap: .75rem; margin-top: 1rem; }
+    .meter { flex: 1; height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; }
     .meter > div { height: 100%; width: 0; background: var(--ok); }
+    .pill { min-width: 5.5rem; text-align: center; padding: .15rem .6rem; border-radius: 999px;
+            font-size: .85rem; font-weight: 600; background: var(--line); color: var(--muted); }
+    .pill.speaking { background: var(--ok); color: #fff; }
     .warn { background: #fef3c7; border: 1px solid #f59e0b; border-radius: 8px; padding: .5rem .75rem; margin-top: .75rem; }
     .error { color: var(--bad); margin-top: .5rem; min-height: 1.2em; }
     #transcript { min-height: 8rem; max-height: 16rem; overflow-y: auto; }
@@ -40,7 +44,10 @@
     </div>
     <div id="echoWarn" class="warn" hidden>Echo is on: use <b>headphones</b>, or the speaker will feed back into the mic.</div>
     <div id="error" class="error"></div>
-    <div class="meter" title="Mic level"><div id="meter"></div></div>
+    <div class="level-row">
+      <div class="meter" title="Mic level"><div id="meter"></div></div>
+      <span id="vad" class="pill" title="Server-side voice activity detection">Silent</span>
+    </div>
     <dl>
       <dt>Connection</dt><dd><span id="dot" class="dot"></span><span id="conn">Disconnected</span></dd>
       <dt>Agent state</dt><dd id="agent">-</dd>

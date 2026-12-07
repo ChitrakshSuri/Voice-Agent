@@ -3,3 +3,7 @@
 __pycache__/
 .pytest_cache/
 *.log
+models/
+# personal voice recordings: remove this line if you really want the fixture committed
+tests/fixtures/*.wav
+tests/fixtures/*.mp3
