@@ -123,3 +123,25 @@ docker compose run --rm app pytest -q            # offline: fake Anthropic clien
 RUN_LIVE_TESTS=1 docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest -q -s tests/test_llm_live.py   # 1 tiny real request
 ```
 Live tests (Deepgram, Anthropic) only run with `RUN_LIVE_TESTS=1`. In the browser: open http://localhost:8001, Start, speak. You should see **You:** (interim -> final), the agent state go `thinking` -> `listening`, and **Agent:** growing word by word. Speak again mid-answer: the partial line disappears and one merged answer follows.
+
+## Phase 6: Sentence chunker
+
+`app/pipeline/chunker.py` (`SentenceChunker`, pure logic, no I/O) turns the LLM's small text deltas into speakable chunks so the future TTS can start on the first sentence instead of the whole answer.
+
+- **API:** `feed(delta) -> list[str]`, `finish() -> list[str]` (flush the tail), `reset()` (drop pending text on cancel).
+- **Split-independent:** a boundary is decided only from text already received; if a decision needs one more character (is `3.` the start of `3.5`?) it waits. So feeding char by char gives exactly the same chunks as feeding everything at once (property-tested, including random delta sizes and a fuzz test).
+- **Boundaries:** `. ? ! …` and the danda `।`, only once whitespace follows (the danda needs none). Not split: `Dr. Mr. Mrs. Ms. Prof. St. vs. etc. Jr. Sr. Mt.`, dotted initialisms (`e.g.`, `i.e.`, `a.m.`, `p.m.`, `U.S.`), single-letter initials (`A. P. J.`), decimals, `1,000.50`, URLs, e-mails, and `1.` list markers. A newline always ends a chunk (list items, headings).
+- **Early first chunk:** the first chunk of an answer may also end at `, ; : —` once it has `FIRST_CHUNK_MIN_WORDS` (6) words. Later chunks never do.
+- **Safety valve:** more than `MAX_CHUNK_CHARS` (200) without punctuation -> cut at the last space.
+- **Cleaning:** markdown (bold, italic, headings, bullets, numbered lists, backticks, code fences, links -> link text) and emoji are removed, whitespace collapsed, empty chunks never returned. Devanagari joiners (ZWJ/ZWNJ) are preserved.
+- **Known limits:** a hard-wrapped sentence (newline mid-sentence) is split at the newline; `A.` as a real sentence end (`Option A. Next`) is treated as an initial; emphasis spanning two chunks loses its marks but keeps the text. Fine for voice output, where the prompt asks for plain prose.
+
+**Session wiring:** LLM deltas -> chunker -> `Session._chunk_q` -> a task that only logs for now. Logs: `first_chunk` (`first_chunk_ms` = first LLM delta -> first chunk), `chunk_ready` (index, text, `ms_since_turn_end`), `answer_chunks_done`. On cancel (new speech / disconnect) the chunker is reset and the queue drained. The browser display is unchanged. Chunk text is logged only with `LOG_TRANSCRIPTS=true`.
+
+```
+deltas: 'Sure' ', Dr' ". Rao's" ' meeting is at 3' '.' '30 p.m' '. tod' 'ay, and' ...
+chunk:  "Sure, Dr. Rao's meeting is at 3.30 p.m. today,"   <- early comma flush
+chunk:  "and it should run about an hour."
+chunk:  "Want me to set a reminder?"                       <- flushed by finish()
+```
+Test: `docker compose run --rm app pytest -q tests/test_chunker.py tests/test_session_llm.py`.

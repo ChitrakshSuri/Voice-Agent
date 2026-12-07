@@ -5,11 +5,13 @@ Per-session pipeline (each stage is a cancellable task, connected by queues):
   browser audio -> _audio_q -> [audio loop: pre-roll, VAD, state machine, STT gate] -> STT provider
   STT provider events -> [stt loop] -> browser transcripts + TurnDetector -> _turn_q -> [turn loop]
   turn_end -> [llm task: Claude streaming] -> browser (assistant transcript, state)
+                                   \\-> chunker -> _chunk_q -> [chunk loop: logs; TTS goes here later]
 """
 import asyncio
 import contextlib
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Callable
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -17,6 +19,7 @@ from starlette.websockets import WebSocketState
 
 from app.config import Settings
 from app.pipeline.audio_gate import AudioGate
+from app.pipeline.chunker import SentenceChunker
 from app.pipeline.conversation import Conversation
 from app.pipeline.preroll import PreRollBuffer
 from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, TurnEnd, TurnEvent
@@ -38,6 +41,19 @@ LLM_LIMIT_CLOSE_CODE = 4411
 
 AUDIO_QUEUE_MAX = 250  # 5 s of 20 ms frames; bounded so a stalled VAD can't eat memory
 BYTES_PER_MS = 32  # 16 kHz * 2 bytes
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """A speakable piece of the answer, queued for the (future) TTS stage."""
+    index: int
+    text: str
+    ms_since_turn_end: float
+
+
+@dataclass(frozen=True)
+class EndOfAnswer:
+    chunks: int
 
 
 def vad_config_from_settings(s: Settings) -> VadConfig:
@@ -105,6 +121,12 @@ class Session:
         self._llm_calls = 0
         self._inflight_text: str | None = None  # user text whose answer is being generated
         self._merge_prefix: str | None = None  # cancelled turn's text, to merge into the next turn
+        self._turn_end_ms = 0.0  # when the turn being answered ended (for chunk latency metrics)
+
+        # Chunker stage: LLM deltas -> sentence chunks -> queue (TTS will consume it later)
+        self._chunker = SentenceChunker(settings.first_chunk_min_words, settings.max_chunk_chars)
+        self._chunk_q: asyncio.Queue[Chunk | EndOfAnswer] = asyncio.Queue()
+        self._chunk_task: asyncio.Task | None = None
 
     async def start(self) -> None:
         session_id_var.set(self.session_id)  # set BEFORE create_task: tasks copy the context
@@ -123,6 +145,8 @@ class Session:
                 await self._stt.start()  # pre-connect: the socket opens while the user is still silent
                 self._stt_task = asyncio.create_task(self._stt_loop(), name=f"stt-{self.session_id}")
                 self._turn_task = asyncio.create_task(self._turn_loop(), name=f"turn-{self.session_id}")
+                if self._llm is not None:
+                    self._chunk_task = asyncio.create_task(self._chunk_loop(), name=f"chunks-{self.session_id}")
             self._audio_task = asyncio.create_task(self._audio_loop(), name=f"audio-{self.session_id}")
             await self._send_state("listening")
 
@@ -135,6 +159,8 @@ class Session:
             self._turn_timer.cancel()
         await self._cancel(self._audio_task)
         await self._cancel(self._llm_task)
+        await self._cancel(self._chunk_task)
+        self._discard_chunks()
         if self._stt is not None:
             await self._stt.close()  # flushes, then its event stream ends with `closed`
         await self._cancel(self._stt_task)
@@ -408,6 +434,7 @@ class Session:
         if self._llm is None or self._closed:
             return
         self._cancel_llm_for_new_speech()  # defensive: never run two answers at once
+        self._turn_end_ms = _now_ms()
         text = new_text.strip()
         merged = False
         if self._merge_prefix:
@@ -435,18 +462,28 @@ class Session:
             log.info("history_trimmed", extra={"dropped": self._conv.dropped - before, "kept": len(history)})
         stats = LLMStats()
         answer = ""
+        self._discard_chunks()  # nothing from a previous answer may reach the TTS stage
+        timing = {"first_delta_ms": None, "count": 0}
         await self._send_state("thinking")
         try:
             async for delta in self._llm.stream(self._system_prompt, history, stats):
+                if timing["first_delta_ms"] is None:
+                    timing["first_delta_ms"] = _now_ms()
                 answer += delta
                 await self._send_assistant(answer, final=False)  # the line grows live in the UI
+                self._emit_chunks(self._chunker.feed(delta), timing)
         except asyncio.CancelledError:
+            self._discard_chunks()  # cancelled: pending text and queued chunks are dropped
             with contextlib.suppress(Exception):
                 await self._send_assistant("", final=True)  # empty final = "remove the partial line"
             raise
         except Exception:
             log.exception("llm_turn_crashed")
-            answer = answer or self.settings.llm_fallback_text
+            if not answer:
+                answer = self.settings.llm_fallback_text
+                self._emit_chunks(self._chunker.feed(answer), timing)
+        self._emit_chunks(self._chunker.finish(), timing)  # flush the tail of the answer
+        self._chunk_q.put_nowait(EndOfAnswer(timing["count"]))
         self._inflight_text = None  # answered: from now on a new speech is a normal new turn
         if answer:
             self._conv.add_assistant(answer)
@@ -454,3 +491,35 @@ class Session:
             if self.settings.log_transcripts:
                 log.info("assistant_reply", extra={"text": answer})
         await self._send_state("listening")
+
+    # ---- chunker stage ----
+    def _emit_chunks(self, texts: list[str], timing: dict) -> None:
+        for text in texts:
+            now = _now_ms()
+            chunk = Chunk(timing["count"], text, round(now - self._turn_end_ms, 1))
+            if chunk.index == 0 and timing["first_delta_ms"] is not None:
+                log.info("first_chunk", extra={
+                    "first_chunk_ms": round(now - timing["first_delta_ms"], 1),  # first LLM delta -> first chunk
+                    "first_delta_ms_since_turn_end": round(timing["first_delta_ms"] - self._turn_end_ms, 1),
+                    "chunk_ms_since_turn_end": chunk.ms_since_turn_end,
+                })
+            timing["count"] += 1
+            self._chunk_q.put_nowait(chunk)
+
+    def _discard_chunks(self) -> None:
+        """Forget pending chunker text and drain the queue (new speech, cancellation, disconnect)."""
+        self._chunker.reset()
+        while not self._chunk_q.empty():
+            self._chunk_q.get_nowait()
+
+    async def _chunk_loop(self) -> None:
+        """Placeholder consumer: logs each chunk. Phase 7 replaces this with TTS."""
+        while True:
+            item = await self._chunk_q.get()
+            if isinstance(item, EndOfAnswer):
+                log.info("answer_chunks_done", extra={"chunks": item.chunks})
+                continue
+            extra = {"index": item.index, "ms_since_turn_end": item.ms_since_turn_end, "chars": len(item.text)}
+            if self.settings.log_transcripts:
+                extra["text"] = item.text
+            log.info("chunk_ready", extra=extra)

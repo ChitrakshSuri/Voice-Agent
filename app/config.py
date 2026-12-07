@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     llm_system_prompt_path: str = "prompts/voice_system.txt"  # per-tenant prompt later
     llm_history_token_budget: int = 3000  # recent turns kept (system prompt is always kept on top)
     llm_max_calls_per_session: int = 50  # 0 = unlimited
+    first_chunk_min_words: int = 6  # first chunk may end at a comma once it has this many words
+    max_chunk_chars: int = 200  # safety valve: flush at the last space if no punctuation by here
     llm_fallback_text: str = "Sorry, I had trouble with that. Could you say it again?"
 
     # --- Safety limits (a forgotten browser tab must not burn credits) ---

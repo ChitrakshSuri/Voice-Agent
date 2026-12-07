@@ -156,3 +156,66 @@ def test_no_llm_means_no_state_messages_and_phase4_behaviour():
         speak(ws)
         texts, _ = read_until(ws, lambda t: any(m.get("type") == "transcript" and m["final"] for m in t))
     assert not [m for m in texts if m.get("type") == "state"]
+
+
+# ---------------- Phase 6: chunker wiring ----------------
+def wait_for(ws, rec, event, n=1):
+    for _ in range(300):
+        if len(rec.find(event)) >= n:
+            return
+        ws.send_json({"type": "ping"})
+        ws.receive()
+    raise AssertionError(f"{event} not logged")
+
+
+def test_chunks_are_logged_with_index_text_and_timing_and_browser_view_is_unchanged():
+    llm = FakeLLM(["Hello the", "re, my fri", "end. How are", " you? Fine"])
+    client, rec = make(llm, {"first_chunk_min_words": 99})
+    with client.websocket_connect("/ws") as ws:
+        speak(ws)
+        texts, _ = read_until(ws, lambda t: any(is_final_assistant(m) for m in t))
+        wait_for(ws, rec, "answer_chunks_done")
+    ready = rec.find("chunk_ready")
+    assert [(r.index, r.text) for r in ready] == [(0, "Hello there, my friend."), (1, "How are you?"), (2, "Fine")]
+    assert all(r.ms_since_turn_end >= 0 for r in ready)
+    assert rec.find("answer_chunks_done")[0].chunks == 3
+    first = rec.find("first_chunk")
+    assert len(first) == 1 and first[0].first_chunk_ms >= 0  # first LLM delta -> first chunk
+    assert first[0].chunk_ms_since_turn_end >= first[0].first_delta_ms_since_turn_end
+    # the browser still gets the full cumulative text, not chunks
+    assert [m["text"] for m in texts if m.get("role") == "assistant"][-1] == "Hello there, my friend. How are you? Fine"
+
+
+def test_first_chunk_can_flush_at_a_comma_before_the_sentence_ends():
+    llm = FakeLLM(["Well, the answer to your question is, honestly, simple."])
+    client, rec = make(llm)
+    with client.websocket_connect("/ws") as ws:
+        speak(ws)
+        read_until(ws, lambda t: any(is_final_assistant(m) for m in t))
+        wait_for(ws, rec, "answer_chunks_done")
+    assert [r.text for r in rec.find("chunk_ready")] == ["Well, the answer to your question is,", "honestly, simple."]
+
+
+def test_cancellation_discards_pending_chunker_text_and_queue():
+    llm = FakeLLM(["First sentence done. And a half sent", "HANG"], ["Merged answer."])
+    client, rec = make(llm, {"first_chunk_min_words": 99})
+    with client.websocket_connect("/ws") as ws:
+        speak(ws)
+        wait_for(ws, rec, "chunk_ready")
+        speak(ws)  # interrupt: the half sentence must never be spoken later
+        read_until(ws, lambda t: any(is_final_assistant(m) and m["text"] == "Merged answer." for m in t))
+        wait_for(ws, rec, "answer_chunks_done")
+    spoken = [r.text for r in rec.find("chunk_ready")]
+    assert "And a half sent" not in " ".join(spoken) and "Merged answer." in spoken
+    assert spoken.count("Merged answer.") == 1
+
+
+def test_chunk_text_is_not_logged_when_log_transcripts_is_off():
+    llm = FakeLLM(["Top secret words."])
+    client, rec = make(llm, {"log_transcripts": False})
+    with client.websocket_connect("/ws") as ws:
+        speak(ws)
+        read_until(ws, lambda t: any(is_final_assistant(m) for m in t))
+        wait_for(ws, rec, "chunk_ready")
+    r = rec.find("chunk_ready")[0]
+    assert r.chars == len("Top secret words.") and not hasattr(r, "text")
