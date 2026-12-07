@@ -1,5 +1,6 @@
 """Application settings, loaded from environment variables / the .env file."""
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,12 +40,27 @@ class Settings(BaseSettings):
     deepgram_endpointing_ms: int = 300  # Deepgram's own pause detection (docs suggest 100 for multi)
     deepgram_utterance_end_ms: int = 1000  # 0 = off; Deepgram minimum is 1000
     deepgram_smart_format: bool = True
-    stt_gating: bool = True  # send audio only from speech_start (+pre-roll) to speech_end (+tail)
+    stt_gating: bool = False  # True: send audio only from speech_start (+pre-roll) to speech_end (+tail); needs tuning
     stt_gate_tail_ms: float = 200
     stt_buffer_max_s: float = 10.0  # audio kept while (re)connecting; oldest dropped beyond this
     stt_max_reconnects: int = 5
     turn_stt_timeout_ms: float = 1500  # max wait for the final transcript after end of speech
     log_transcripts: bool = True  # transcripts are personal data: set false in production
+
+    # --- LLM (Anthropic Claude, streaming) ---
+    llm_enabled: bool = True  # also needs ANTHROPIC_API_KEY and STT
+    llm_model: str = "claude-haiku-5-5"  # fastest current model (per Anthropic's models overview)
+    llm_max_tokens: int = 300
+    llm_first_token_timeout_s: float = 8.0
+    llm_max_retries: int = 2  # after the first attempt, only before the first token
+    llm_effort: str = "low"  # output_config.effort ("" = omit)
+    # Haiku 5.5 thinks by default (slower first word): "disabled" is accepted there. Other models
+    # may reject it: use "adaptive" or "omit" if you switch LLM_MODEL.
+    llm_thinking: Literal["disabled", "adaptive", "omit"] = "disabled"
+    llm_system_prompt_path: str = "prompts/voice_system.txt"  # per-tenant prompt later
+    llm_history_token_budget: int = 3000  # recent turns kept (system prompt is always kept on top)
+    llm_max_calls_per_session: int = 50  # 0 = unlimited
+    llm_fallback_text: str = "Sorry, I had trouble with that. Could you say it again?"
 
     # --- Safety limits (a forgotten browser tab must not burn credits) ---
     max_session_s: float = 1800  # 30 min; 0 = unlimited

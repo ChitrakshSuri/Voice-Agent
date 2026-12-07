@@ -8,7 +8,7 @@ If (2) takes longer than `stt_timeout_ms` after (1), the turn ends anyway with w
 so a slow STT can never hang the conversation.
 
 If the user starts speaking again before the turn ends, the new speech MERGES into the same turn.
-Empty transcripts are ignored; a turn with no words produces no event.
+Empty transcripts are ignored; a turn with no words ends with an EmptyTurn event (no TurnEnd).
 
 All `now_ms` arguments come from the caller (one consistent clock), which keeps this testable.
 """
@@ -30,7 +30,12 @@ class LateTranscript:
     text: str
 
 
-TurnEvent = TurnEnd | LateTranscript
+@dataclass(frozen=True)
+class EmptyTurn:
+    """The turn ended but nobody said anything (noise, cough, false VAD trigger)."""
+
+
+TurnEvent = TurnEnd | LateTranscript | EmptyTurn
 
 
 class TurnDetector:
@@ -116,6 +121,6 @@ class TurnDetector:
         latency = now_ms - (self._speech_end_at if self._speech_end_at is not None else now_ms)
         self._reset()
         if not text:
-            return []  # nothing was said (noise / false VAD trigger): no turn
+            return [EmptyTurn()]  # nothing was said (noise / false VAD trigger): no turn
         self.turn_count += 1
         return [TurnEnd(text, reason, latency, self.turn_count)]

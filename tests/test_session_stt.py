@@ -93,7 +93,7 @@ def read_until(ws, done):
 
 
 def test_gating_sends_only_speech_with_preroll_finalizes_and_ends_the_turn():
-    client, rec = make()
+    client, rec = make({"stt_gating": True})
     with client.websocket_connect("/ws") as ws:
         for f in FRAMES:
             ws.send_bytes(f)
@@ -133,7 +133,7 @@ def test_gating_off_streams_continuously_without_duplicating_the_preroll():
 
 
 def test_slow_stt_falls_back_to_timeout_with_interim_text():
-    client, rec = make({"turn_stt_timeout_ms": 300}, answer_finalize=False)
+    client, rec = make({"turn_stt_timeout_ms": 300, "stt_gating": True}, answer_finalize=False)
     with client.websocket_connect("/ws") as ws:
         for f in FRAMES:
             ws.send_bytes(f)

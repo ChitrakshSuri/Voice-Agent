@@ -4,6 +4,7 @@ Per-session pipeline (each stage is a cancellable task, connected by queues):
 
   browser audio -> _audio_q -> [audio loop: pre-roll, VAD, state machine, STT gate] -> STT provider
   STT provider events -> [stt loop] -> browser transcripts + TurnDetector -> _turn_q -> [turn loop]
+  turn_end -> [llm task: Claude streaming] -> browser (assistant transcript, state)
 """
 import asyncio
 import contextlib
@@ -16,11 +17,14 @@ from starlette.websockets import WebSocketState
 
 from app.config import Settings
 from app.pipeline.audio_gate import AudioGate
+from app.pipeline.conversation import Conversation
 from app.pipeline.preroll import PreRollBuffer
-from app.pipeline.turn_detector import LateTranscript, TurnDetector, TurnEnd, TurnEvent
+from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, TurnEnd, TurnEvent
 from app.pipeline.vad_model import SileroModel, SileroVadStream
 from app.pipeline.vad_state import VadConfig, VadEvent, VadStateMachine
-from app.protocol import Error, Ping, Pong, Transcript, Vad, parse_control
+from app.prompts import load_system_prompt
+from app.protocol import Error, Ping, Pong, State, Transcript, Vad, parse_control
+from app.providers.llm_base import LLMProvider, LLMStats
 from app.providers.stt_base import STTEvent, STTProvider
 from app.utils.logging import get_logger, session_id_var
 
@@ -30,6 +34,7 @@ log = get_logger("session")
 IDLE_CLOSE_CODE = 4408
 MAX_SESSION_CLOSE_CODE = 4409
 AUDIO_LIMIT_CLOSE_CODE = 4410
+LLM_LIMIT_CLOSE_CODE = 4411
 
 AUDIO_QUEUE_MAX = 250  # 5 s of 20 ms frames; bounded so a stalled VAD can't eat memory
 BYTES_PER_MS = 32  # 16 kHz * 2 bytes
@@ -57,6 +62,7 @@ class Session:
         vad_model: SileroModel | None = None,
         vad_config: VadConfig | None = None,  # per-session override (per-tenant config later)
         stt_factory: Callable[[], STTProvider] | None = None,
+        llm: LLMProvider | None = None,
     ) -> None:
         self.ws = ws
         self.settings = settings
@@ -91,11 +97,25 @@ class Session:
         self._turn_task: asyncio.Task | None = None
         self._turn_timer: asyncio.TimerHandle | None = None
 
+        # LLM stage (needs STT: its input is the finished turn)
+        self._llm = llm
+        self._conv = Conversation(settings.llm_history_token_budget)
+        self._system_prompt = ""
+        self._llm_task: asyncio.Task | None = None
+        self._llm_calls = 0
+        self._inflight_text: str | None = None  # user text whose answer is being generated
+        self._merge_prefix: str | None = None  # cancelled turn's text, to merge into the next turn
+
     async def start(self) -> None:
         session_id_var.set(self.session_id)  # set BEFORE create_task: tasks copy the context
         self._started_at = time.monotonic()
         stt_on = self._stt_factory is not None and self._vad_model is not None
-        log.info("session_started", extra={"vad": self._vad_model is not None, "stt": stt_on})
+        if not stt_on:
+            self._llm = None  # the LLM's input is the turn detector's output
+        log.info("session_started", extra={
+            "vad": self._vad_model is not None, "stt": stt_on, "llm": self._llm is not None})
+        if self._llm is not None:
+            self._system_prompt = await asyncio.to_thread(load_system_prompt, self.settings.llm_system_prompt_path)
         if self._vad_model is not None:
             self._vad_stream = SileroVadStream(self._vad_model, self.settings.vad_slow_inference_ms)
             if stt_on:
@@ -104,6 +124,7 @@ class Session:
                 self._stt_task = asyncio.create_task(self._stt_loop(), name=f"stt-{self.session_id}")
                 self._turn_task = asyncio.create_task(self._turn_loop(), name=f"turn-{self.session_id}")
             self._audio_task = asyncio.create_task(self._audio_loop(), name=f"audio-{self.session_id}")
+            await self._send_state("listening")
 
     async def close(self) -> None:
         """Idempotent cleanup: stop tasks, close the provider, then the socket."""
@@ -113,6 +134,7 @@ class Session:
         if self._turn_timer is not None:
             self._turn_timer.cancel()
         await self._cancel(self._audio_task)
+        await self._cancel(self._llm_task)
         if self._stt is not None:
             await self._stt.close()  # flushes, then its event stream ends with `closed`
         await self._cancel(self._stt_task)
@@ -128,6 +150,9 @@ class Session:
             log.info("stt_stats", extra={
                 "turns": self._turn.turn_count,
                 "audio_sent_s": round(self._stt_audio_ms / 1000, 1),
+                "llm_calls": self._llm_calls,
+                "history_messages": len(self._conv.messages),
+                "history_dropped": self._conv.dropped,
             })
         if self.ws.client_state == WebSocketState.CONNECTED:
             try:
@@ -247,6 +272,9 @@ class Session:
             backlog = self._preroll.on_speech_start()  # pre-roll + speech so far
             log.info("speech_start", extra={**fields, "buffered_ms": len(backlog) // BYTES_PER_MS})
             await self._send_text(Vad(speaking=True).model_dump_json())
+            if self._llm is not None:
+                self._cancel_llm_for_new_speech()  # the user is talking again: drop the pending answer
+                await self._send_state("listening")
             if self._stt is not None:
                 if self._gate.on_speech_start(self._audio_ms):
                     await self._stt_send(backlog)  # gate was closed: start with the pre-roll
@@ -324,6 +352,9 @@ class Session:
                 self._turn_q.put_nowait(ev)
             elif isinstance(ev, LateTranscript):
                 log.warning("late_transcript_dropped", extra={"chars": len(ev.text)})
+            elif isinstance(ev, EmptyTurn):
+                # The interruption turned out to be noise: answer the cancelled question after all.
+                self._begin_llm_turn("")
         # (re)arm the timeout fallback for whatever the detector is waiting on now
         if self._turn_timer is not None:
             self._turn_timer.cancel()
@@ -348,3 +379,78 @@ class Session:
             if self.settings.log_transcripts:
                 extra["text"] = turn.text
             log.info("turn_end", extra=extra)
+            self._begin_llm_turn(turn.text)
+
+    # ---- LLM stage ----
+    async def _send_state(self, state: str) -> None:
+        if self._llm is not None:
+            with contextlib.suppress(Exception):  # socket may have just closed
+                await self._send_text(State(state=state).model_dump_json())
+
+    async def _send_assistant(self, text: str, final: bool) -> None:
+        await self._send_text(Transcript(role="assistant", text=text, final=final).model_dump_json())
+
+    def _cancel_llm_for_new_speech(self) -> None:
+        """User spoke again while an answer is still being generated: cancel the stream, drop the
+        partial answer and remember the question so it merges into the user's next turn."""
+        task = self._llm_task
+        if task is None or task.done() or self._inflight_text is None:
+            return  # nothing generating (or the answer already completed): a normal new turn
+        log.info("llm_cancelled_new_speech")
+        self._conv.discard_last_user()  # the question is re-added, merged, with the next turn
+        self._merge_prefix = self._inflight_text
+        self._inflight_text = None
+        task.cancel()
+
+    def _begin_llm_turn(self, new_text: str) -> None:
+        """Start answering. `new_text` is merged with a previously cancelled question, if any;
+        an empty `new_text` resumes that cancelled question on its own."""
+        if self._llm is None or self._closed:
+            return
+        self._cancel_llm_for_new_speech()  # defensive: never run two answers at once
+        text = new_text.strip()
+        merged = False
+        if self._merge_prefix:
+            merged = bool(text)
+            text = f"{self._merge_prefix} {text}".strip()
+            self._merge_prefix = None
+        if not text:
+            return
+        if merged:
+            log.info("turn_merged", extra={"chars": len(text)})
+        self._llm_task = asyncio.create_task(self._run_llm_turn(text), name=f"llm-{self.session_id}")
+
+    async def _run_llm_turn(self, text: str) -> None:
+        cap = self.settings.llm_max_calls_per_session
+        if cap > 0 and self._llm_calls >= cap:
+            log.warning("llm_call_limit_reached", extra={"limit": cap})
+            await self._end_with(LLM_LIMIT_CLOSE_CODE, "llm_limit", "Conversation limit for this session reached.")
+            return
+        self._llm_calls += 1
+        self._conv.add_user(text)
+        self._inflight_text = text
+        before = self._conv.dropped
+        history = self._conv.for_request()  # trims the oldest turns if over the token budget
+        if self._conv.dropped > before:
+            log.info("history_trimmed", extra={"dropped": self._conv.dropped - before, "kept": len(history)})
+        stats = LLMStats()
+        answer = ""
+        await self._send_state("thinking")
+        try:
+            async for delta in self._llm.stream(self._system_prompt, history, stats):
+                answer += delta
+                await self._send_assistant(answer, final=False)  # the line grows live in the UI
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await self._send_assistant("", final=True)  # empty final = "remove the partial line"
+            raise
+        except Exception:
+            log.exception("llm_turn_crashed")
+            answer = answer or self.settings.llm_fallback_text
+        self._inflight_text = None  # answered: from now on a new speech is a normal new turn
+        if answer:
+            self._conv.add_assistant(answer)
+            await self._send_assistant(answer, final=True)
+            if self.settings.log_transcripts:
+                log.info("assistant_reply", extra={"text": answer})
+        await self._send_state("listening")

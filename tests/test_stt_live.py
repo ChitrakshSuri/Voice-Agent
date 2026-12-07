@@ -1,7 +1,7 @@
 """OPTIONAL live test: streams tests/fixtures/speech_test.wav to the real Deepgram API.
 
-Skipped unless DEEPGRAM_API_KEY is set (it spends a little of your credit).
-Run:  docker compose run --rm app pytest -q -s tests/test_stt_live.py
+Runs ONLY when RUN_LIVE_TESTS=1 (and DEEPGRAM_API_KEY is set): it spends a little of your credit.
+Run:  docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest -q -s tests/test_stt_live.py
 Env:  LIVE_SECONDS=20 (how much of the WAV to send), DEEPGRAM_LANGUAGE=multi|en-IN|hi ...
 """
 import asyncio
@@ -17,7 +17,8 @@ from tests.conftest import ROOT
 WAV = ROOT / "tests" / "fixtures" / "speech_test.wav"
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("DEEPGRAM_API_KEY"), reason="DEEPGRAM_API_KEY is not set: live test skipped"
+    os.environ.get("RUN_LIVE_TESTS") != "1" or not os.environ.get("DEEPGRAM_API_KEY"),
+    reason="live test skipped: set RUN_LIVE_TESTS=1 (and DEEPGRAM_API_KEY) to run it",
 )
 
 

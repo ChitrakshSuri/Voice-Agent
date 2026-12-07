@@ -26,7 +26,7 @@ class Transcript(BaseModel):
     type: Literal["transcript"] = "transcript"
     text: str
     final: bool  # False = interim (may still change), True = settled
-    role: Literal["user", "agent"] = "user"
+    role: Literal["user", "assistant"] = "user"
 
 
 class Error(BaseModel):

@@ -8,6 +8,8 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
 from app.pipeline.vad_model import SileroModel
+from app.providers.llm_base import LLMProvider
+from app.providers.llm_claude import ClaudeConfig, ClaudeLLM
 from app.providers.stt_base import STTProvider
 from app.providers.stt_deepgram import DeepgramConfig, DeepgramSTT
 from app.session import Session
@@ -33,6 +35,7 @@ def create_app(
     settings: Settings | None = None,
     vad_model: SileroModel | None = None,
     stt_factory: Callable[[], STTProvider] | None = None,
+    llm: LLMProvider | None = None,
 ) -> FastAPI:
     """`vad_model` / `stt_factory` can be injected (tests pass fakes); otherwise they're built
     from settings. A factory (not an instance) because every session needs its own connection."""
@@ -46,12 +49,21 @@ def create_app(
         else:
             log.warning("stt_disabled", extra={"reason": "DEEPGRAM_API_KEY is not set"})
 
+    if llm is None and settings.llm_enabled:
+        if settings.anthropic_api_key.get_secret_value():
+            llm = ClaudeLLM(ClaudeConfig.from_settings(settings))  # one shared client (connection pool)
+        else:
+            log.warning("llm_disabled", extra={"reason": "ANTHROPIC_API_KEY is not set"})
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Load the shared model ONCE per process, before the first user connects.
         if app.state.vad_model is None and settings.vad_enabled:
             app.state.vad_model = SileroModel(settings.vad_model_path)  # fails fast if file missing
             log.info("vad_model_loaded", extra={"path": settings.vad_model_path})
+        if llm is not None:
+            from app.prompts import load_system_prompt
+            load_system_prompt(settings.llm_system_prompt_path)  # fail fast if the file is missing
         yield
 
     app = FastAPI(title="Voice Agent", lifespan=lifespan)
@@ -64,7 +76,7 @@ def create_app(
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
-        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory)
+        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm)
         await session.start()
         try:
             await session.run()

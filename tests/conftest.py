@@ -13,3 +13,12 @@ def silero_model():
     from app.pipeline.vad_model import SileroModel
 
     return SileroModel(str(MODEL_PATH))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_llm_in_offline_tests(request, monkeypatch):
+    """Offline tests must never reach the real Anthropic API (it costs money). Without a key,
+    create_app builds no real LLM client. Only the live test module keeps the key."""
+    if request.module.__name__.endswith("test_llm_live"):
+        return
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)

@@ -8,6 +8,7 @@ const TERMINAL_CLOSE = {
   4408: 'Disconnected: no audio received (idle).',
   4409: 'Session time limit reached. Press Start to begin a new session.',
   4410: 'Audio limit for this session reached. Press Start to begin a new session.',
+  4411: 'Conversation limit for this session reached. Press Start to begin a new session.',
 };
 const MAX_BUFFERED_BYTES = 256 * 1024; // drop mic frames rather than build a backlog
 
@@ -45,10 +46,14 @@ function renderStats() {
 function addTranscript({ role = 'user', text, final = true }) {
   if (typeof text !== 'string') return;
   let el = s.interim[role];
+  if (final && text === '') { // empty final = the server dropped a partial line (e.g. cancelled answer)
+    if (el) { el.remove(); delete s.interim[role]; }
+    return;
+  }
   if (!el) {
     el = document.createElement('div');
     const who = document.createElement('b');
-    who.textContent = role === 'agent' ? 'Agent:' : 'You:';
+    who.textContent = role === 'assistant' ? 'Agent:' : 'You:';
     el.append(who, document.createElement('span'));
     el.className = 'line interim';
     ui.transcript.append(el);

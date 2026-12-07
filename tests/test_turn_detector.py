@@ -1,5 +1,5 @@
 """TurnDetector tests use fake events with explicit timestamps: no network, no clock."""
-from app.pipeline.turn_detector import LateTranscript, TurnDetector, TurnEnd
+from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, TurnEnd
 
 
 def end(events):
@@ -83,7 +83,7 @@ def test_empty_transcripts_are_ignored():
     t.on_interim("   ", 300)
     t.on_final("", 500)
     t.on_speech_end(1000)
-    assert t.on_final("", 1100, from_finalize=True) == []  # noise: no words, no turn
+    assert t.on_final("", 1100, from_finalize=True) == [EmptyTurn()]  # noise: no words, no turn
     assert t.turn_count == 0
     assert t.deadline_ms is None
 
@@ -92,7 +92,7 @@ def test_empty_turn_that_times_out_produces_nothing():
     t = TurnDetector(stt_timeout_ms=1500)
     t.on_speech_start(0)
     t.on_speech_end(600)
-    assert t.tick(2100) == []
+    assert t.tick(2100) == [EmptyTurn()]
     assert t.turn_count == 0
 
 
@@ -109,7 +109,7 @@ def test_words_after_the_turn_ended_are_reported_as_late():
     t = TurnDetector(stt_timeout_ms=500)
     t.on_speech_start(0)
     t.on_speech_end(300)
-    assert t.tick(900) == []  # timed out empty
+    assert t.tick(900) == [EmptyTurn()]  # timed out empty
     assert t.on_final("too late", 1000) == [LateTranscript("too late")]
 
 

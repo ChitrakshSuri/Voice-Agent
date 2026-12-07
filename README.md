@@ -94,3 +94,32 @@ docker compose run --rm -e LIVE_SECONDS=20 app pytest -q -s tests/test_stt_live.
 ```
 
 Browser: open <http://localhost:8001>, Start, speak. Grey lines are interim guesses, they turn black when final. Logs: `stt_connecting` / `stt_connected` (before you speak), `speech_start`, `transcript`, `speech_end`, `turn_end`.
+
+## Phase 5: LLM (Anthropic Claude, streaming)
+
+The finished user turn goes to Claude; the answer streams back token by token and the browser's **Agent:** line grows live. (No TTS yet: text only.)
+
+**Docs used:** Anthropic Messages API streaming + models overview + `output_config.effort` / thinking docs (checked 2026-12-08). **SDK:** `anthropic==2.18.0` (`AsyncAnthropic`, `messages.stream`, `text_stream`).
+
+**Model: `claude-haiku-5-5`** ("Fastest" in Anthropic's models overview, $0.10/$0.50 per MTok). Voice cares about time-to-first-word, so:
+- `thinking: {"type":"disabled"}` (Haiku 5.5 thinks by default, which delays the first token) and `output_config.effort="low"`.
+- No `temperature` / `top_p` / `top_k`: Haiku 5.5 rejects them with HTTP 400.
+- `max_tokens=300`: spoken answers are short; this also caps cost per turn.
+Change with `LLM_MODEL`, `LLM_EFFORT`, `LLM_THINKING` (`disabled|adaptive|omit`).
+
+**Reliability** (`app/providers/llm_claude.py`): the SDK's own retries are off so ours are exact. 8 s first-token timeout (`LLM_FIRST_TOKEN_TIMEOUT_S`); up to 2 retries (`LLM_MAX_RETRIES`) with jittered backoff, **only** for rate-limit / overloaded / 5xx / connection errors and **only before the first token** (a retry after words were spoken would repeat them). On failure the user gets a spoken fallback line (`LLM_FALLBACK_TEXT`), never silence. Every turn logs `llm_turn` with ttft_ms, total_ms, tokens, stop_reason, attempts, fallback, cancelled.
+
+**Conversation** (`app/pipeline/conversation.py`): per-session history; the oldest turns are dropped when over `LLM_HISTORY_TOKEN_BUDGET` (estimator calibrated against `count_tokens`; the system prompt is separate and always kept). `prompts/voice_system.txt` is ~800 tokens (limit 2000).
+
+**Interruption:** if the user speaks while an answer is generating, the stream is cancelled, the partial answer is removed (never enters history) and the question is merged with what they say next. If that "speech" was only noise, the original question is answered anyway.
+
+**Limits:** `LLM_MAX_CALLS_PER_SESSION=50` (close code 4411). Transcripts appear in logs only if `LOG_TRANSCRIPTS=true`. Keys stay in `.env`.
+
+> **STT gating note:** `STT_GATING` now defaults to **false** (continuous streaming). Gating saves cost but needs more tuning of pre-roll / post-roll before it is safe to enable by default (words at the edges of an utterance can be clipped).
+
+### Test
+```bash
+docker compose run --rm app pytest -q            # offline: fake Anthropic client, no key, no network
+RUN_LIVE_TESTS=1 docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest -q -s tests/test_llm_live.py   # 1 tiny real request
+```
+Live tests (Deepgram, Anthropic) only run with `RUN_LIVE_TESTS=1`. In the browser: open http://localhost:8001, Start, speak. You should see **You:** (interim -> final), the agent state go `thinking` -> `listening`, and **Agent:** growing word by word. Speak again mid-answer: the partial line disappears and one merged answer follows.
