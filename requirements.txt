@@ -1,0 +1,6 @@
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
+pydantic-settings==2.16.4
+# Test dependencies (httpx is required by FastAPI's TestClient)
+pytest==9.2.0
+httpx2

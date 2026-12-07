@@ -1,0 +1,45 @@
+"""WebSocket protocol.
+
+Binary frames  -> always raw audio.
+Text frames    -> always a JSON control message, defined below.
+"""
+from typing import Annotated, Literal, Union
+
+from pydantic import BaseModel, Field, TypeAdapter
+
+
+class Ping(BaseModel):
+    type: Literal["ping"] = "ping"
+
+
+class Pong(BaseModel):
+    type: Literal["pong"] = "pong"
+
+
+class State(BaseModel):
+    """Server tells the browser what the agent is doing (used for the UI)."""
+    type: Literal["state"] = "state"
+    state: Literal["idle", "listening", "thinking", "speaking"]
+
+
+class Transcript(BaseModel):
+    type: Literal["transcript"] = "transcript"
+    role: Literal["user", "agent"]
+    text: str
+    is_final: bool = True
+
+
+class ClearAudio(BaseModel):
+    """Server tells the browser to drop queued playback audio (barge-in)."""
+    type: Literal["clear_audio"] = "clear_audio"
+
+
+ControlMessage = Annotated[
+    Union[Ping, Pong, State, Transcript, ClearAudio], Field(discriminator="type")
+]
+_adapter: TypeAdapter = TypeAdapter(ControlMessage)
+
+
+def parse_control(text: str) -> ControlMessage:
+    """Parse a JSON text frame. Raises pydantic.ValidationError if invalid."""
+    return _adapter.validate_json(text)
