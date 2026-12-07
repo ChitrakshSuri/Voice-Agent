@@ -30,3 +30,21 @@ docker compose down                             # stop
 ```
 
 Settings (`.env`): `LOG_LEVEL`, `WS_IDLE_TIMEOUT_S` (default 30; idle connections are closed with code 4408).
+
+## Phase 2: Browser client
+
+Served by FastAPI at `/` (plain HTML + JS, no framework). Open <http://localhost:8001>.
+
+- `client/audio-worklet.js` + `client/resampler.js`: mic audio -> 16 kHz mono PCM16, 20 ms (640 byte) frames, windowed-sinc resampling (no sample dropping).
+- `client/player.js`: gapless PCM16 playback via scheduled `AudioBufferSource` nodes; configurable sample rate; `flush()` for barge-in.
+- `client/app.js`: WebSocket with 10 s app-level ping/pong (RTT shown), exponential-backoff reconnect, transcript panel, mic meter, "Hear echo" toggle (off by default; use headphones when on).
+
+### Test
+
+```bash
+docker compose up --build
+docker compose exec app pytest -q          # 15 tests
+node --test tests/js/resampler.test.mjs    # optional, needs Node 22+ on your machine
+```
+
+Then in the browser: click Start, allow the mic, speak. Connection should say "Connected", RTT a few ms, the meter should move, and "frames sent" should climb about 50 per second.

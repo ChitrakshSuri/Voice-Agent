@@ -1,0 +1,241 @@
+import { PcmPlayer } from './player.js';
+
+const PING_INTERVAL_MS = 10_000;
+const BACKOFF_BASE_MS = 500;
+const BACKOFF_MAX_MS = 10_000;
+const MAX_BUFFERED_BYTES = 256 * 1024; // drop mic frames rather than build a backlog
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  toggle: $('toggle'), echo: $('echo'), echoWarn: $('echoWarn'), error: $('error'),
+  meter: $('meter'), dot: $('dot'), conn: $('conn'), agent: $('agent'),
+  rtt: $('rtt'), stats: $('stats'), transcript: $('transcript'),
+};
+
+// Everything that must be cleaned up on Stop lives in this object.
+let s = null;
+const newSession = () => ({
+  active: true, ws: null, ctx: null, stream: null, node: null, player: null,
+  pingTimer: null, reconnectTimer: null, attempt: 0, pingSentAt: null,
+  level: 0, rafId: 0, framesSent: 0, framesDropped: 0, bytesIn: 0, interim: {},
+});
+
+// ---------- UI helpers ----------
+function setConn(text, kind = '') {
+  ui.conn.textContent = text;
+  ui.dot.className = 'dot ' + kind;
+}
+function showError(msg) { ui.error.textContent = msg || ''; }
+function renderStats() {
+  if (!s) { ui.stats.textContent = '-'; return; }
+  ui.stats.textContent =
+    `${s.framesSent} frames sent (${s.framesDropped} dropped), ${(s.bytesIn / 1024).toFixed(1)} KiB received` +
+    ` @ ${s.ctx ? s.ctx.sampleRate : '?'} Hz -> 16000 Hz`;
+}
+function addTranscript({ role, text, is_final = true }) {
+  if (typeof text !== 'string') return;
+  let el = s.interim[role];
+  if (!el) {
+    el = document.createElement('div');
+    const who = document.createElement('b');
+    who.textContent = role === 'agent' ? 'Agent:' : 'You:';
+    el.append(who, document.createElement('span'));
+    el.className = 'line interim';
+    ui.transcript.append(el);
+    s.interim[role] = el;
+  }
+  el.lastChild.textContent = text; // textContent, never innerHTML: transcript is untrusted
+  if (is_final) {
+    el.classList.remove('interim');
+    delete s.interim[role];
+  }
+  ui.transcript.scrollTop = ui.transcript.scrollHeight;
+}
+
+// ---------- Mic meter (animated at display rate, fed by the audio frames) ----------
+function meterLoop() {
+  if (!s) return;
+  ui.meter.style.width = `${Math.round(s.level * 100)}%`;
+  s.level *= 0.85; // fast attack (set on each frame), smooth decay
+  s.rafId = requestAnimationFrame(meterLoop);
+}
+function updateLevel(int16) {
+  let sum = 0;
+  for (let i = 0; i < int16.length; i++) sum += int16[i] * int16[i];
+  const rms = Math.sqrt(sum / int16.length) / 32768;
+  const db = 20 * Math.log10(rms || 1e-9); // dBFS
+  s.level = Math.max(s.level, Math.min(1, Math.max(0, (db + 60) / 60))); // map -60..0 dB to 0..1
+}
+
+// ---------- WebSocket ----------
+function wsUrl() {
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+}
+
+function connect() {
+  const me = s;
+  setConn(me.attempt === 0 ? 'Connecting…' : 'Reconnecting…', 'wait');
+  const ws = new WebSocket(wsUrl());
+  ws.binaryType = 'arraybuffer';
+  me.ws = ws;
+
+  ws.onopen = () => {
+    me.attempt = 0;
+    setConn('Connected', 'on');
+    sendPing();
+    me.pingTimer = setInterval(heartbeat, PING_INTERVAL_MS);
+  };
+  ws.onmessage = (ev) => onServerMessage(me, ev.data);
+  ws.onclose = () => handleSocketLoss(me, ws);
+  ws.onerror = () => { /* onclose always follows; handled there */ };
+}
+
+function handleSocketLoss(me, ws) {
+  if (s !== me || me.ws !== ws || !me.active) return;
+  clearInterval(me.pingTimer);
+  me.pingTimer = null;
+  me.pingSentAt = null;
+  ui.rtt.textContent = '-';
+  const delay = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** me.attempt) * (0.8 + Math.random() * 0.4);
+  me.attempt++;
+  setConn(`Reconnecting in ${(delay / 1000).toFixed(1)}s…`, 'wait');
+  me.reconnectTimer = setTimeout(() => { if (s === me && me.active) connect(); }, delay);
+}
+
+function sendPing() {
+  if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+    s.pingSentAt = performance.now();
+    s.ws.send(JSON.stringify({ type: 'ping' }));
+  }
+}
+
+// Application-level heartbeat: if the previous ping never got a pong, the connection is
+// dead even if the browser hasn't noticed (e.g. wifi dropped). Tear it down and reconnect.
+function heartbeat() {
+  if (s.pingSentAt !== null) {
+    const dead = s.ws;
+    dead.onopen = dead.onmessage = dead.onclose = dead.onerror = null;
+    try { dead.close(); } catch { /* already closed */ }
+    handleSocketLoss(s, dead);
+    return;
+  }
+  sendPing();
+}
+
+function onServerMessage(me, data) {
+  if (s !== me) return;
+  if (typeof data !== 'string') { // binary = raw PCM16 audio from the agent
+    me.bytesIn += data.byteLength;
+    if (ui.echo.checked) me.player.enqueue(data); // off by default: avoids feedback loops
+    return;
+  }
+  let msg;
+  try { msg = JSON.parse(data); } catch { return; }
+  if (!msg || typeof msg !== 'object') return;
+  switch (msg.type) {
+    case 'pong':
+      if (me.pingSentAt !== null) {
+        ui.rtt.textContent = `${(performance.now() - me.pingSentAt).toFixed(1)} ms`;
+        me.pingSentAt = null;
+      }
+      break;
+    case 'state':
+      if (typeof msg.state === 'string') ui.agent.textContent = msg.state;
+      break;
+    case 'transcript':
+      addTranscript(msg);
+      break;
+    case 'clear_audio':
+      me.player.flush();
+      break;
+    default: // unknown type: ignore safely (forward compatibility)
+  }
+}
+
+// ---------- Start / Stop ----------
+async function start() {
+  ui.toggle.disabled = true;
+  showError('');
+  s = newSession();
+  const me = s;
+  try {
+    me.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+    me.ctx = new AudioContext(); // default (hardware) rate; the worklet resamples to 16 kHz
+    await me.ctx.resume();
+    await me.ctx.audioWorklet.addModule('audio-worklet.js');
+
+    me.player = new PcmPlayer(me.ctx, { sampleRate: 16000 });
+    me.node = new AudioWorkletNode(me.ctx, 'mic-processor', { numberOfOutputs: 1, outputChannelCount: [1] });
+    me.node.port.onmessage = (ev) => onMicFrame(me, ev.data);
+    const source = me.ctx.createMediaStreamSource(me.stream);
+    const mute = me.ctx.createGain(); // worklet output is silent anyway; this keeps the graph "pulled"
+    mute.gain.value = 0;
+    source.connect(me.node).connect(mute).connect(me.ctx.destination);
+
+    me.stream.getAudioTracks()[0].onended = () => { showError('Microphone disconnected.'); stop(); };
+  } catch (err) {
+    showError(err.name === 'NotAllowedError' ? 'Microphone permission denied.' : `Could not start: ${err.message}`);
+    teardown(me);
+    s = null;
+    ui.toggle.disabled = false;
+    return;
+  }
+
+  connect();
+  me.rafId = requestAnimationFrame(meterLoop);
+  me.statsTimer = setInterval(renderStats, 500);
+  ui.toggle.textContent = 'Stop';
+  ui.toggle.classList.add('stop');
+  ui.toggle.disabled = false;
+}
+
+function onMicFrame(me, buf) {
+  if (s !== me) return;
+  updateLevel(new Int16Array(buf));
+  const ws = me.ws;
+  if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_BUFFERED_BYTES) {
+    ws.send(buf); // 640 bytes of PCM16
+    me.framesSent++;
+  } else {
+    me.framesDropped++;
+  }
+}
+
+function teardown(me) {
+  me.active = false;
+  clearInterval(me.pingTimer);
+  clearTimeout(me.reconnectTimer);
+  clearInterval(me.statsTimer);
+  cancelAnimationFrame(me.rafId);
+  if (me.ws) {
+    me.ws.onopen = me.ws.onmessage = me.ws.onclose = me.ws.onerror = null;
+    try { me.ws.close(1000); } catch { /* already closed */ }
+  }
+  if (me.node) { me.node.port.onmessage = null; me.node.disconnect(); }
+  if (me.player) me.player.flush();
+  if (me.stream) me.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  if (me.ctx && me.ctx.state !== 'closed') me.ctx.close().catch(() => {});
+}
+
+function stop() {
+  if (!s) return;
+  teardown(s);
+  s = null;
+  ui.toggle.textContent = 'Start';
+  ui.toggle.classList.remove('stop');
+  ui.toggle.disabled = false;
+  ui.meter.style.width = '0';
+  ui.agent.textContent = '-';
+  ui.rtt.textContent = '-';
+  setConn('Disconnected');
+  renderStats();
+}
+
+ui.toggle.addEventListener('click', () => (s ? stop() : start()));
+ui.echo.addEventListener('change', () => {
+  ui.echoWarn.hidden = !ui.echo.checked;
+  if (!ui.echo.checked && s) s.player.flush();
+});
+window.addEventListener('beforeunload', () => { if (s) teardown(s); });

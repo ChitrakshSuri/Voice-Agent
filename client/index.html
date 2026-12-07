@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Agent</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root { --fg:#1c1f23; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --bad:#dc2626; --ok:#16a34a; }
+    * { box-sizing: border-box; }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.3rem; margin: 0 0 1rem; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+    .row { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+    button { font: inherit; padding: .5rem 1.2rem; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+    button.stop { background: var(--bad); }
+    button:disabled { opacity: .5; cursor: default; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1rem; margin: 1rem 0 0; }
+    dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
+    .dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: #9ca3af; margin-right: .4rem; }
+    .dot.on { background: var(--ok); } .dot.wait { background: #f59e0b; }
+    .meter { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; margin-top: 1rem; }
+    .meter > div { height: 100%; width: 0; background: var(--ok); }
+    .warn { background: #fef3c7; border: 1px solid #f59e0b; border-radius: 8px; padding: .5rem .75rem; margin-top: .75rem; }
+    .error { color: var(--bad); margin-top: .5rem; min-height: 1.2em; }
+    #transcript { min-height: 8rem; max-height: 16rem; overflow-y: auto; }
+    #transcript:empty::before { content: "Transcript will appear here (later phases)."; color: var(--muted); }
+    .line.interim { color: var(--muted); }
+    .line b { font-weight: 600; margin-right: .4rem; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Voice Agent</h1>
+
+  <div class="card">
+    <div class="row">
+      <button id="toggle">Start</button>
+      <label><input type="checkbox" id="echo"> Hear echo</label>
+    </div>
+    <div id="echoWarn" class="warn" hidden>Echo is on: use <b>headphones</b>, or the speaker will feed back into the mic.</div>
+    <div id="error" class="error"></div>
+    <div class="meter" title="Mic level"><div id="meter"></div></div>
+    <dl>
+      <dt>Connection</dt><dd><span id="dot" class="dot"></span><span id="conn">Disconnected</span></dd>
+      <dt>Agent state</dt><dd id="agent">-</dd>
+      <dt>Ping RTT</dt><dd id="rtt">-</dd>
+      <dt>Audio</dt><dd id="stats">-</dd>
+    </dl>
+  </div>
+
+  <div class="card">
+    <strong>Transcript</strong>
+    <div id="transcript"></div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

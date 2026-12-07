@@ -8,4 +8,5 @@ services:
         required: false
     volumes:
       - ./app:/srv/app              # live code reload during development
+      - ./client:/srv/client        # client edits show up on browser reload, no rebuild
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
