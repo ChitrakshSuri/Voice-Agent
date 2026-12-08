@@ -15,7 +15,7 @@ control messages (`ping`, `pong`, `state`, `transcript`, `clear_audio`), see `ap
 
 ```bash
 cp .env.example .env              # keys not needed yet
-docker compose up --build         # backend: http://localhost:8001   frontend (nginx): http://localhost:3000
+docker compose up --build         # backend API only: http://localhost:8001   web app (nginx): http://localhost:3000
 ```
 
 (Host port 8001 maps to container port 8000; override with `HOST_PORT=9000 docker compose up`.)
@@ -33,7 +33,7 @@ Settings (`.env`): `LOG_LEVEL`, `WS_IDLE_TIMEOUT_S` (default 30; idle connection
 
 ## Phase 2: Browser client
 
-Served by FastAPI at `/` (plain HTML + JS, no framework). Open <http://localhost:8001>.
+Plain HTML + JS, no framework, served by the `web` container. Open <http://localhost:3000>.
 
 - `client/audio-worklet.js` + `client/resampler.js`: mic audio -> 16 kHz mono PCM16, 20 ms (640 byte) frames, windowed-sinc resampling (no sample dropping).
 - `client/player.js`: gapless PCM16 playback via scheduled `AudioBufferSource` nodes; configurable sample rate; `flush()` for barge-in.
@@ -198,4 +198,4 @@ The live test saves `tests/output/hinglish_kaustubh_24000.wav`: **listen to it**
 ## Frontend container (port 3000)
 
 The browser client now has its own container (`web`, nginx, `frontend/`). Open <http://localhost:3000>.
-nginx serves `client/` and forwards `/ws` and `/health` to the backend container, so the browser talks to one origin and the client needs no CORS or hard-coded backend URL. The backend still serves the same client on <http://localhost:8001> (handy for tests). Change the port with `WEB_PORT`. The UI is a call screen: a voice orb that shows who is talking, one big button, and live captions as a chat.
+nginx serves `client/` and forwards `/ws` and `/health` to the backend container, so the browser talks to one origin and the client needs no CORS or hard-coded backend URL. The backend (<http://localhost:8001>) serves no web page, only `/health` and `/ws`. Change the port with `WEB_PORT`. The UI is a call screen: a voice orb that shows who is talking, one big button, and live captions as a chat.
