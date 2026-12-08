@@ -7,58 +7,29 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%23ee6a2c'/%3E%3Crect x='9' y='5' width='6' height='10' rx='3' fill='white'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
-<body data-agent="idle" data-conn="off" data-user="silent" data-running="0">
+<body class="home" data-agent="idle" data-conn="off" data-user="silent" data-running="0">
   <div class="app">
-
     <header class="topbar">
-      <div class="brand"><span class="logo" aria-hidden="true"></span><b>Voice Agent</b></div>
+      <a class="brand" href="./"><span class="logo" aria-hidden="true"></span><b>Voice Agent</b></a>
       <div class="langs" aria-label="Languages"><span>English</span><span>Hindi</span><span>Hinglish</span></div>
-      <div class="link-pill" title="Connection"><span id="dot" class="dot"></span><span id="conn">Disconnected</span></div>
     </header>
 
-    <main class="layout">
-      <!-- LEFT: the call. The orb shows who is talking; the button starts and ends the call. -->
-      <section class="call" aria-label="Voice call">
-        <div class="stage" aria-hidden="true">
-          <div class="ring r3"></div><div class="ring r2"></div><div class="ring r1"></div>
-          <div class="orb">
-            <div class="face"><span class="eye"></span><span class="eye"></span><span class="mouth"></span></div>
-            <div class="dots"><i></i><i></i><i></i></div>
-          </div>
-        </div>
-
-        <p class="status"><span class="status-label">Agent is</span> <span id="agent" class="status-value">idle</span></p>
-        <p class="hint" id="hint">Press the mic and just start talking. Hindi, English or Hinglish all work.</p>
-
-        <div id="stars" class="bars" title="Your mic level" aria-hidden="true"><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i></div>
-        <div class="meter-hidden"><div id="meter"></div></div>
-
-        <div class="actions">
-          <button id="toggle" type="button">Start talking</button>
-          <span id="vad" class="pill" title="Server-side voice activity detection">You: quiet</span>
-        </div>
-
-        <div id="error" class="error-note" role="alert"></div>
-        <label id="echoLabel" class="echo" hidden><input type="checkbox" id="echo"> Hear echo (debug)</label>
-        <div id="echoWarn" class="warn" hidden>Echo is on: use <b>headphones</b>, or the speaker will feed back into the mic.</div>
-      </section>
-
-      <!-- RIGHT: live captions of the conversation -->
-      <section class="chat" aria-label="Conversation">
-        <div class="chat-head"><b>Conversation</b><span>live captions</span></div>
-        <div id="transcript" aria-live="polite"></div>
-        <p class="empty">Nothing said yet.<br>Start a call and your words will show up here as you speak.</p>
-      </section>
+    <main class="hero-home">
+      <div class="stage" aria-hidden="true">
+        <div class="ring r3"></div><div class="ring r2"></div><div class="ring r1"></div>
+        <div class="orb"><div class="face"><span class="eye"></span><span class="eye"></span><span class="mouth"></span></div></div>
+      </div>
+      <h1>Talk to an AI that talks back.</h1>
+      <p class="lead">A real-time voice agent. Speak in English, Hindi or Hinglish and it answers out loud.</p>
+      <a class="cta" id="cta" href="call.html">Start a call</a>
+      <ol class="steps">
+        <li><b>1</b> Put on headphones</li>
+        <li><b>2</b> Allow the microphone</li>
+        <li><b>3</b> Just start talking</li>
+      </ol>
     </main>
 
-    <footer class="foot">
-      <span class="tip"><b>Use headphones.</b> The agent ignores you while it speaks, so it will not answer its own voice.</span>
-      <dl class="stats">
-        <div><dt>Ping</dt><dd id="rtt">-</dd></div>
-        <div><dt>Audio</dt><dd id="stats">-</dd></div>
-      </dl>
-    </footer>
+    <footer class="foot"><span class="tip">Your voice is sent to speech and language services to generate replies. End the call any time.</span></footer>
   </div>
-  <script type="module" src="app.js"></script>
 </body>
 </html>

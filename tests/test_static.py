@@ -25,6 +25,12 @@ def test_client_scripts_served_as_javascript(client, name):
     assert "javascript" in r.headers["content-type"]
 
 
+def test_home_page_links_to_the_call_page(client):
+    r = client.get("/")
+    assert 'href="call.html"' in r.text
+    assert client.get("/call.html").status_code == 200
+
+
 def test_api_routes_not_shadowed_by_static(client):
     assert client.get("/health").json() == {"status": "ok"}
     assert client.get("/nope.txt").status_code == 404
@@ -40,7 +46,7 @@ def test_every_element_id_app_js_uses_exists_in_the_page(client):
     import re
     from pathlib import Path
 
-    html = client.get("/").text
+    html = client.get("/call.html").text
     js = (Path(__file__).resolve().parent.parent / "client" / "app.js").read_text()
     wanted = set(re.findall(r"\$\('([A-Za-z]+)'\)", js))
     missing = {i for i in wanted if f'id="{i}"' not in html}

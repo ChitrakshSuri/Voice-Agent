@@ -14,7 +14,7 @@ const MAX_BUFFERED_BYTES = 256 * 1024; // drop mic frames rather than build a ba
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  toggle: $('toggle'), echo: $('echo'), echoWarn: $('echoWarn'), error: $('error'),
+  toggle: $('toggle'), mute: $('mute'), echo: $('echo'), echoWarn: $('echoWarn'), error: $('error'),
   meter: $('meter'), dot: $('dot'), conn: $('conn'), agent: $('agent'),
   rtt: $('rtt'), stats: $('stats'), transcript: $('transcript'), vad: $('vad'),
 };
@@ -28,7 +28,7 @@ let s = null;
 const newSession = () => ({
   active: true, ws: null, ctx: null, stream: null, node: null, player: null,
   pingTimer: null, reconnectTimer: null, attempt: 0, pingSentAt: null,
-  level: 0, rafId: 0, framesSent: 0, framesDropped: 0, bytesIn: 0, interim: {},
+  level: 0, muted: false, rafId: 0, framesSent: 0, framesDropped: 0, bytesIn: 0, interim: {},
 });
 
 // ---------- UI helpers ----------
@@ -233,6 +233,7 @@ async function start() {
   me.rafId = requestAnimationFrame(meterLoop);
   me.statsTimer = setInterval(renderStats, 500);
   ui.toggle.textContent = 'End call';
+  ui.mute.disabled = false;
   ui.toggle.classList.add('stop');
   setPage('running', '1');
   ui.toggle.disabled = false;
@@ -240,6 +241,7 @@ async function start() {
 
 function onMicFrame(me, buf) {
   if (s !== me) return;
+  if (me.muted) buf = new ArrayBuffer(buf.byteLength); // muted: send silence, so the server's VAD/idle timers keep working
   updateLevel(new Int16Array(buf));
   const ws = me.ws;
   if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_BUFFERED_BYTES) {
@@ -271,6 +273,8 @@ function stop() {
   teardown(s);
   s = null;
   ui.toggle.textContent = 'Start talking';
+  setMuted(false);
+  ui.mute.disabled = true;
   ui.toggle.classList.remove('stop');
   ui.toggle.disabled = false;
   ui.meter.style.width = '0';
@@ -285,6 +289,16 @@ function stop() {
   renderStats();
 }
 
+function setMuted(on) {
+  if (s) {
+    s.muted = on;
+    if (s.stream) s.stream.getAudioTracks().forEach((t) => { t.enabled = !on; });
+  }
+  ui.mute.setAttribute('aria-pressed', String(on));
+  ui.mute.textContent = on ? 'Unmute' : 'Mute';
+  setPage('muted', on ? '1' : '0');
+}
+ui.mute.addEventListener('click', () => { if (s) setMuted(!s.muted); });
 ui.toggle.addEventListener('click', () => (s ? stop() : start()));
 // "Hear echo" is a debug aid: only visible with ?debug=1 (the same player now plays the agent's voice).
 if (new URLSearchParams(location.search).get('debug') === '1') $('echoLabel').hidden = false;
