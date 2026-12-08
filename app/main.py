@@ -12,6 +12,8 @@ from app.providers.llm_base import LLMProvider
 from app.providers.llm_claude import ClaudeConfig, ClaudeLLM
 from app.providers.stt_base import STTProvider
 from app.providers.stt_deepgram import DeepgramConfig, DeepgramSTT
+from app.providers.tts_base import TTSProvider
+from app.providers.tts_smallest import SmallestConfig, SmallestTTS
 from app.session import Session
 from app.utils.logging import get_logger, setup_logging
 
@@ -36,6 +38,7 @@ def create_app(
     vad_model: SileroModel | None = None,
     stt_factory: Callable[[], STTProvider] | None = None,
     llm: LLMProvider | None = None,
+    tts_factory: Callable[[], TTSProvider] | None = None,
 ) -> FastAPI:
     """`vad_model` / `stt_factory` can be injected (tests pass fakes); otherwise they're built
     from settings. A factory (not an instance) because every session needs its own connection."""
@@ -54,6 +57,13 @@ def create_app(
             llm = ClaudeLLM(ClaudeConfig.from_settings(settings))  # one shared client (connection pool)
         else:
             log.warning("llm_disabled", extra={"reason": "ANTHROPIC_API_KEY is not set"})
+
+    if tts_factory is None and settings.tts_enabled:
+        if settings.smallest_api_key.get_secret_value():
+            tts_cfg = SmallestConfig.from_settings(settings)
+            tts_factory = lambda: SmallestTTS(tts_cfg)  # noqa: E731  (one connection per session)
+        else:
+            log.warning("tts_disabled", extra={"reason": "SMALLEST_API_KEY is not set"})
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -76,7 +86,7 @@ def create_app(
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
-        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm)
+        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory)
         await session.start()
         try:
             await session.run()

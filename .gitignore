@@ -7,3 +7,6 @@ models/
 # personal voice recordings: remove this line if you really want the fixture committed
 tests/fixtures/*.wav
 tests/fixtures/*.mp3
+
+# live-test audio (listen to it, do not commit)
+tests/output/

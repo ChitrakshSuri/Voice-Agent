@@ -47,8 +47,16 @@ class ClearAudio(BaseModel):
     type: Literal["clear_audio"] = "clear_audio"
 
 
+class AudioFormat(BaseModel):
+    """Server tells the browser what the binary audio frames it will receive are (set the player)."""
+    type: Literal["audio_format"] = "audio_format"
+    sample_rate: int
+    encoding: Literal["pcm_s16le"] = "pcm_s16le"
+    channels: int = 1
+
+
 ControlMessage = Annotated[
-    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, Error], Field(discriminator="type")
+    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error], Field(discriminator="type")
 ]
 _adapter: TypeAdapter = TypeAdapter(ControlMessage)
 

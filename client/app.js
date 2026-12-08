@@ -149,7 +149,9 @@ function onServerMessage(me, data) {
   if (s !== me) return;
   if (typeof data !== 'string') { // binary = raw PCM16 audio from the agent
     me.bytesIn += data.byteLength;
-    if (ui.echo.checked) me.player.enqueue(data); // off by default: avoids feedback loops
+    // Binary = the agent's voice (once the server announced an audio_format) or, in the ECHO_ENABLED
+    // debug mode (no TTS), your own mic echoed back: only played if "Hear echo" is ticked.
+    if (me.agentAudio || ui.echo.checked) me.player.enqueue(data);
     return;
   }
   let msg;
@@ -173,6 +175,12 @@ function onServerMessage(me, data) {
       break;
     case 'error':
       if (typeof msg.message === 'string') showError(msg.message);
+      break;
+    case 'audio_format': // the agent's voice: tell the player which sample rate the binary frames use
+      if (Number.isInteger(msg.sample_rate) && msg.sample_rate >= 8000 && msg.sample_rate <= 48000) {
+        me.player.setSampleRate(msg.sample_rate);
+        me.agentAudio = true;
+      }
       break;
     case 'clear_audio':
       me.player.flush();
@@ -264,6 +272,8 @@ function stop() {
 }
 
 ui.toggle.addEventListener('click', () => (s ? stop() : start()));
+// "Hear echo" is a debug aid: only visible with ?debug=1 (the same player now plays the agent's voice).
+if (new URLSearchParams(location.search).get('debug') === '1') $('echoLabel').hidden = false;
 ui.echo.addEventListener('change', () => {
   ui.echoWarn.hidden = !ui.echo.checked;
   if (!ui.echo.checked && s) s.player.flush();

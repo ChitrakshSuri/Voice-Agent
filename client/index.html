@@ -41,9 +41,10 @@
   <div class="card">
     <div class="row">
       <button id="toggle">Start</button>
-      <label><input type="checkbox" id="echo"> Hear echo</label>
+      <label id="echoLabel" hidden><input type="checkbox" id="echo"> Hear echo (debug)</label>
     </div>
     <div id="echoWarn" class="warn" hidden>Echo is on: use <b>headphones</b>, or the speaker will feed back into the mic.</div>
+    <div class="warn">Use <b>headphones</b>: until barge-in exists (Phase 9) the agent ignores you while it speaks, so it will not answer its own voice.</div>
     <div id="error" class="error"></div>
     <div class="level-row">
       <div class="meter" title="Mic level"><div id="meter"></div></div>

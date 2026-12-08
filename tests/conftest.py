@@ -19,6 +19,6 @@ def silero_model():
 def _no_real_llm_in_offline_tests(request, monkeypatch):
     """Offline tests must never reach the real Anthropic API (it costs money). Without a key,
     create_app builds no real LLM client. Only the live test module keeps the key."""
-    if request.module.__name__.endswith("test_llm_live"):
-        return
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    if not request.module.__name__.endswith(("test_llm_live", "test_tts_live")):
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("SMALLEST_API_KEY", raising=False)  # TTS is billed per character too

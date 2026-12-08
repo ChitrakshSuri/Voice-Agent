@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -17,7 +19,23 @@ def test_health(client):
     assert r.json() == {"status": "ok"}
 
 
-def test_echo_and_pong(client):
+@pytest.fixture
+def echo_client():
+    return TestClient(create_app(Settings(_env_file=None, ws_idle_timeout_s=30, echo_enabled=True)))
+
+
+def test_echo_is_off_by_default(client):
+    with client.websocket_connect("/ws") as ws:
+        for i in range(20):
+            ws.send_bytes(bytes([i]) * 640)
+        ws.send_json({"type": "ping"})
+        msg = ws.receive()
+        assert msg.get("bytes") is None  # nothing echoed: the first thing back is the pong
+        assert json.loads(msg["text"]) == {"type": "pong"}
+
+
+def test_echo_and_pong_when_echo_enabled(echo_client):
+    client = echo_client
     frames = [bytes([i]) * 640 for i in range(50)]  # 50 distinct 20 ms-ish PCM frames
     with client.websocket_connect("/ws") as ws:
         for f in frames:

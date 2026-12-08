@@ -145,3 +145,51 @@ chunk:  "and it should run about an hour."
 chunk:  "Want me to set a reminder?"                       <- flushed by finish()
 ```
 Test: `docker compose run --rm app pytest -q tests/test_chunker.py tests/test_session_llm.py`.
+
+## Phase 7: Text-to-speech (Smallest AI Lightning) and the full loop
+
+The whole loop now runs: **mic -> VAD -> Deepgram -> Claude -> sentence chunker -> Smallest TTS -> speaker**.
+**Use headphones**: until proper barge-in (Phase 9) the agent ignores you while it speaks, so it must not hear itself.
+
+**Docs used** (read 2026-12-08): docs.smallest.ai streaming + API reference + model card for `lightning_v3.1_pro`
+(`lightning_v3.1` was retired 2026-11-30). The docs disagree with each other in places (latency 100 vs 200 ms, language
+counts, whether `cancel_request` stops synthesis), so everything below marked *measured* comes from the live API.
+
+| | |
+|---|---|
+| Endpoint | `wss://api.smallest.ai/waves/v1/tts/live` (`?timeout=180` = idle timeout, max 180 s) |
+| Auth | `Authorization: Bearer <key>` on the handshake (server side only, never in logs) |
+| Request | one JSON text frame per text chunk: `{"text","voice_id","model","sample_rate","complete_backoff_ms","session_id","request_id", "language"?, "speed"?}` |
+| Response | JSON frames: `{"status":"chunk","data":{"audio":<base64 raw PCM16 LE mono>}}`, `{"status":"complete"}`, `{"status":"error","message":...}` |
+| Sample rates | 8000, 16000, 24000, 44100 Hz (*measured*: 22050 is rejected). We use **24000** (44100 doubles the bandwidth) |
+| Encoding | raw PCM16, no WAV header (*measured*) |
+| End of input | no flag for plain requests: each request gets its own `complete` `complete_backoff_ms` after its last chunk. Default **4000 ms** (!), so we send 250 |
+| Cancel | `cancel_request` stops generation but frames can still trail it; `context_close` does not stop audio (*measured*). We **close the socket and reconnect**: the only way to guarantee no stale audio |
+
+**Voice:** `kaustubh` exists on `lightning_v3.1_pro` (Indian accent, male, Hindi + English + 9 Indian languages), so it is the default `TTS_VOICE_ID`. Other Indian options: `meher`, `rhea`, `ahan`, `aviraj` (the docs' recommended Hindi/Hinglish voices), list them all with `GET https://api.smallest.ai/waves/v1/lightning-v3.1-pro/get_voices`.
+
+**Design (all measured on the live API):** several plain requests on one socket are synthesized strictly in order, so we send one request per sentence chunk. Context mode (`context_id`) was ~100 ms slower to first audio, so it is not used. The socket is opened at session start (pre-connect), kept alive with the API's `{"type":"ping"}`, and reconnects with backoff. Text queued before it is ready is sent on connect.
+
+**Measured numbers** (kaustubh, 24 kHz, from this machine): pre-connect 140-210 ms (while you are still silent) - first audio **140-190 ms** after the text is sent - generation 3.7x faster than realtime - cancel -> first audio of the next answer **~310 ms** including the new connection. Full loop, one real turn: `turn_end -> first LLM delta` 1164 ms (Claude, the biggest cost), `first chunk -> first TTS audio` 147 ms, **`turn_end -> first audio sent to the browser` 1389 ms**.
+
+**Behaviour**
+- `app/providers/tts_base.py`: provider-neutral interface (`start, speak, end_of_answer, cancel, events, close`). `tts_smallest.py` implements it; Cartesia / Sarvam Bulbul only need another class.
+- `app/pipeline/tts_stage.py`: forwards audio to the browser as binary frames, sends `audio_format` (sample rate) at connect so the player is configured, `state` thinking -> speaking -> listening (listening when playback is *estimated* to end: audio is queued in the browser), cancel = `clear_audio` + provider cancel.
+- **Ignored while speaking:** while the agent's audio is being produced or played, your speech does not start a new answer (logged `ignored_while_speaking`). If you speak while the answer is still being synthesized (no audio yet) it is cancelled as in Phase 5.
+- **Echo is off** (`ECHO_ENABLED=false`); the "Hear echo" box is hidden unless you open the page with `?debug=1`. `ECHO_ENABLED=true` is a debug mode that disables TTS (same player).
+- **Failure:** if TTS fails, the answer text is already on screen, the browser gets an error message (`tts_failed` / `tts_unavailable`), and the session keeps going (a bad key or unreachable service means text-only for the session).
+- **Cost guard:** `TTS_MAX_CHARS_PER_SESSION` (default 20000). When used up the browser is told once (`tts_char_limit`) and replies continue as text.
+- Per-turn log `turn_metrics`: `turn_end_to_first_llm_delta_ms`, `first_chunk_to_first_audio_ms`, `turn_end_to_first_audio_sent_ms` (the key number), `audio_s`, `tts_chars`. Provider logs `tts_ttfb` per request with Smallest's session/request ids (for support), never the text or the key.
+- Prompt: `prompts/voice_system.txt` now also asks for TTS-friendly text (pauses with `...` and dashes, at most one `!`, no ALL CAPS).
+
+### Config (.env)
+`SMALLEST_API_KEY`, `TTS_VOICE_ID=kaustubh`, `TTS_MODEL=lightning_v3.1_pro`, `TTS_SAMPLE_RATE=24000`, `TTS_MAX_CHARS_PER_SESSION=20000`, `ECHO_ENABLED=false`.
+
+### Test
+```bash
+docker compose run --rm app pytest -q                      # offline: fake Smallest server, fake providers
+docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest -q -s tests/test_tts_live.py   # ~250 chars of real TTS
+```
+The live test saves `tests/output/hinglish_kaustubh_24000.wav`: **listen to it** to judge the voice and sample rate (try `TTS_SAMPLE_RATE=16000` or `44100` to compare).
+
+**In the browser (headphones on):** `docker compose up`, open http://localhost:8001, Start, say something. You should see `You:` fill in, the state go **thinking -> speaking -> listening**, the `Agent:` text grow, and **hear the reply starting about 1-1.5 s after you stop talking**. Talk while it speaks: it keeps going and ignores you (barge-in comes in Phase 9). Talk right after you stop and before it starts: the pending answer is dropped.

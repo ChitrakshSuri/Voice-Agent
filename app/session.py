@@ -22,13 +22,15 @@ from app.pipeline.audio_gate import AudioGate
 from app.pipeline.chunker import SentenceChunker
 from app.pipeline.conversation import Conversation
 from app.pipeline.preroll import PreRollBuffer
+from app.pipeline.tts_stage import TTSStage
 from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, TurnEnd, TurnEvent
 from app.pipeline.vad_model import SileroModel, SileroVadStream
 from app.pipeline.vad_state import VadConfig, VadEvent, VadStateMachine
 from app.prompts import load_system_prompt
-from app.protocol import Error, Ping, Pong, State, Transcript, Vad, parse_control
+from app.protocol import AudioFormat, Error, Ping, Pong, State, Transcript, Vad, parse_control
 from app.providers.llm_base import LLMProvider, LLMStats
 from app.providers.stt_base import STTEvent, STTProvider
+from app.providers.tts_base import TTSProvider
 from app.utils.logging import get_logger, session_id_var
 
 log = get_logger("session")
@@ -49,11 +51,13 @@ class Chunk:
     index: int
     text: str
     ms_since_turn_end: float
+    answer_id: int = 0
 
 
 @dataclass(frozen=True)
 class EndOfAnswer:
     chunks: int
+    answer_id: int = 0
 
 
 def vad_config_from_settings(s: Settings) -> VadConfig:
@@ -79,6 +83,7 @@ class Session:
         vad_config: VadConfig | None = None,  # per-session override (per-tenant config later)
         stt_factory: Callable[[], STTProvider] | None = None,
         llm: LLMProvider | None = None,
+        tts_factory: Callable[[], TTSProvider] | None = None,
     ) -> None:
         self.ws = ws
         self.settings = settings
@@ -128,6 +133,12 @@ class Session:
         self._chunk_q: asyncio.Queue[Chunk | EndOfAnswer] = asyncio.Queue()
         self._chunk_task: asyncio.Task | None = None
 
+        # Speech output stage (TTS): needs the LLM; with ECHO_ENABLED (debug) the player is busy with the echo
+        self._tts_factory = tts_factory
+        self._stage: TTSStage | None = None
+        self._answer_id = 0
+        self._ignore_turn = False  # the user started speaking while the agent was speaking: drop that turn
+
     async def start(self) -> None:
         session_id_var.set(self.session_id)  # set BEFORE create_task: tasks copy the context
         self._started_at = time.monotonic()
@@ -146,6 +157,10 @@ class Session:
                 self._stt_task = asyncio.create_task(self._stt_loop(), name=f"stt-{self.session_id}")
                 self._turn_task = asyncio.create_task(self._turn_loop(), name=f"turn-{self.session_id}")
                 if self._llm is not None:
+                    if self._tts_factory is not None and self.settings.echo_enabled:
+                        log.warning("tts_disabled", extra={"reason": "ECHO_ENABLED=true is a debug mode without TTS"})
+                    elif self._tts_factory is not None:
+                        await self._start_tts()
                     self._chunk_task = asyncio.create_task(self._chunk_loop(), name=f"chunks-{self.session_id}")
             self._audio_task = asyncio.create_task(self._audio_loop(), name=f"audio-{self.session_id}")
             await self._send_state("listening")
@@ -161,6 +176,9 @@ class Session:
         await self._cancel(self._llm_task)
         await self._cancel(self._chunk_task)
         self._discard_chunks()
+        if self._stage is not None:
+            self._stage.cancel("disconnect")
+            await self._stage.close()
         if self._stt is not None:
             await self._stt.close()  # flushes, then its event stream ends with `closed`
         await self._cancel(self._stt_task)
@@ -177,6 +195,8 @@ class Session:
                 "turns": self._turn.turn_count,
                 "audio_sent_s": round(self._stt_audio_ms / 1000, 1),
                 "llm_calls": self._llm_calls,
+                "tts_chars": self._stage.chars_total if self._stage else 0,
+                "tts_audio_s": round(self._stage.audio_s_total, 1) if self._stage else 0.0,
                 "history_messages": len(self._conv.messages),
                 "history_dropped": self._conv.dropped,
             })
@@ -243,7 +263,8 @@ class Session:
 
     # ---- incoming ----
     async def _on_audio(self, data: bytes) -> None:
-        await self._send_bytes(data)  # echo, unchanged since Phase 1
+        if self.settings.echo_enabled:  # debug only: the same player now plays the agent's voice
+            await self._send_bytes(data)
         if self._audio_task is None:
             return
         if self._audio_q.full():  # pipeline fell >5 s behind: drop the oldest frame, keep going
@@ -299,8 +320,15 @@ class Session:
             log.info("speech_start", extra={**fields, "buffered_ms": len(backlog) // BYTES_PER_MS})
             await self._send_text(Vad(speaking=True).model_dump_json())
             if self._llm is not None:
-                self._cancel_llm_for_new_speech()  # the user is talking again: drop the pending answer
-                await self._send_state("listening")
+                if self._stage is not None and self._stage.is_speaking():
+                    # No barge-in yet (Phase 9): the agent would hear itself. Ignore this speech.
+                    log.info("ignored_while_speaking", extra={"what": "speech_start"})
+                    self._ignore_turn = True
+                else:
+                    self._cancel_llm_for_new_speech()  # the user is talking again: drop the pending answer
+                    if self._stage is not None:
+                        self._stage.cancel("new_speech")  # text already sent to TTS, no audio yet
+                    await self._send_state("listening")
             if self._stt is not None:
                 if self._gate.on_speech_start(self._audio_ms):
                     await self._stt_send(backlog)  # gate was closed: start with the pre-roll
@@ -379,8 +407,11 @@ class Session:
             elif isinstance(ev, LateTranscript):
                 log.warning("late_transcript_dropped", extra={"chars": len(ev.text)})
             elif isinstance(ev, EmptyTurn):
-                # The interruption turned out to be noise: answer the cancelled question after all.
-                self._begin_llm_turn("")
+                if self._ignore_turn:  # speech that began while the agent was speaking: nothing to resume
+                    self._ignore_turn = False
+                else:
+                    # The interruption turned out to be noise: answer the cancelled question after all.
+                    self._begin_llm_turn("")
         # (re)arm the timeout fallback for whatever the detector is waiting on now
         if self._turn_timer is not None:
             self._turn_timer.cancel()
@@ -405,6 +436,11 @@ class Session:
             if self.settings.log_transcripts:
                 extra["text"] = turn.text
             log.info("turn_end", extra=extra)
+            if self._ignore_turn or (self._stage is not None and self._stage.is_speaking()):
+                # the agent's own voice (or the user talking over it): do not start a new answer from it
+                log.info("ignored_while_speaking", extra={"what": "turn", "chars": len(turn.text)})
+                self._ignore_turn = False
+                continue
             self._begin_llm_turn(turn.text)
 
     # ---- LLM stage ----
@@ -423,6 +459,8 @@ class Session:
         if task is None or task.done() or self._inflight_text is None:
             return  # nothing generating (or the answer already completed): a normal new turn
         log.info("llm_cancelled_new_speech")
+        if self._stage is not None:
+            self._stage.cancel("new_speech")  # also stops speech already queued for the cancelled answer
         self._conv.discard_last_user()  # the question is re-added, merged, with the next turn
         self._merge_prefix = self._inflight_text
         self._inflight_text = None
@@ -463,17 +501,25 @@ class Session:
         stats = LLMStats()
         answer = ""
         self._discard_chunks()  # nothing from a previous answer may reach the TTS stage
-        timing = {"first_delta_ms": None, "count": 0}
+        self._answer_id += 1
+        aid = self._answer_id
+        if self._stage is not None:
+            self._stage.begin_answer(aid, self._turn_end_ms)
+        timing = {"first_delta_ms": None, "count": 0, "answer_id": aid}
         await self._send_state("thinking")
         try:
             async for delta in self._llm.stream(self._system_prompt, history, stats):
                 if timing["first_delta_ms"] is None:
                     timing["first_delta_ms"] = _now_ms()
+                    if self._stage is not None:
+                        self._stage.note_first_delta(aid)
                 answer += delta
                 await self._send_assistant(answer, final=False)  # the line grows live in the UI
                 self._emit_chunks(self._chunker.feed(delta), timing)
         except asyncio.CancelledError:
             self._discard_chunks()  # cancelled: pending text and queued chunks are dropped
+            if self._stage is not None:
+                self._stage.cancel("llm_cancelled")
             with contextlib.suppress(Exception):
                 await self._send_assistant("", final=True)  # empty final = "remove the partial line"
             raise
@@ -483,20 +529,21 @@ class Session:
                 answer = self.settings.llm_fallback_text
                 self._emit_chunks(self._chunker.feed(answer), timing)
         self._emit_chunks(self._chunker.finish(), timing)  # flush the tail of the answer
-        self._chunk_q.put_nowait(EndOfAnswer(timing["count"]))
+        self._chunk_q.put_nowait(EndOfAnswer(timing["count"], aid))
         self._inflight_text = None  # answered: from now on a new speech is a normal new turn
         if answer:
             self._conv.add_assistant(answer)
             await self._send_assistant(answer, final=True)
             if self.settings.log_transcripts:
                 log.info("assistant_reply", extra={"text": answer})
-        await self._send_state("listening")
+        if self._stage is None:  # with TTS the stage sends `speaking`, then `listening` when playback ends
+            await self._send_state("listening")
 
     # ---- chunker stage ----
     def _emit_chunks(self, texts: list[str], timing: dict) -> None:
         for text in texts:
             now = _now_ms()
-            chunk = Chunk(timing["count"], text, round(now - self._turn_end_ms, 1))
+            chunk = Chunk(timing["count"], text, round(now - self._turn_end_ms, 1), timing["answer_id"])
             if chunk.index == 0 and timing["first_delta_ms"] is not None:
                 log.info("first_chunk", extra={
                     "first_chunk_ms": round(now - timing["first_delta_ms"], 1),  # first LLM delta -> first chunk
@@ -513,13 +560,31 @@ class Session:
             self._chunk_q.get_nowait()
 
     async def _chunk_loop(self) -> None:
-        """Placeholder consumer: logs each chunk. Phase 7 replaces this with TTS."""
+        """Logs each chunk and hands it to the TTS stage (if there is one), in order."""
         while True:
             item = await self._chunk_q.get()
             if isinstance(item, EndOfAnswer):
                 log.info("answer_chunks_done", extra={"chunks": item.chunks})
+                if self._stage is not None:
+                    await self._stage.end_of_answer(item.answer_id)
                 continue
             extra = {"index": item.index, "ms_since_turn_end": item.ms_since_turn_end, "chars": len(item.text)}
             if self.settings.log_transcripts:
                 extra["text"] = item.text
             log.info("chunk_ready", extra=extra)
+            if self._stage is not None:
+                await self._stage.speak(item.answer_id, item.text)
+
+    # ---- TTS stage ----
+    async def _start_tts(self) -> None:
+        stage = TTSStage(
+            self._tts_factory(),
+            send_audio=self._send_bytes,
+            send_text=self._send_text,
+            on_speaking=lambda: self._send_state("speaking"),
+            on_listening=lambda: self._send_state("listening"),
+            max_chars=self.settings.tts_max_chars_per_session,
+        )
+        await stage.start()  # pre-connects the TTS socket while the user is still silent
+        self._stage = stage
+        await self._send_text(AudioFormat(sample_rate=stage.sample_rate).model_dump_json())

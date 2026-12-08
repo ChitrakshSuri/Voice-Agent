@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     deepgram_api_key: SecretStr = SecretStr("")
     anthropic_api_key: SecretStr = SecretStr("")
     cartesia_api_key: SecretStr = SecretStr("")
+    smallest_api_key: SecretStr = SecretStr("")
 
     log_level: str = "INFO"
     ws_idle_timeout_s: float = 30.0
@@ -63,6 +64,22 @@ class Settings(BaseSettings):
     first_chunk_min_words: int = 6  # first chunk may end at a comma once it has this many words
     max_chunk_chars: int = 200  # safety valve: flush at the last space if no punctuation by here
     llm_fallback_text: str = "Sorry, I had trouble with that. Could you say it again?"
+
+    # --- TTS (Smallest AI Lightning, streaming WebSocket) ---
+    tts_enabled: bool = True  # also needs SMALLEST_API_KEY and the LLM stage
+    tts_provider: Literal["smallest"] = "smallest"  # Cartesia / Sarvam Bulbul can be added later
+    smallest_tts_url: str = "wss://api.smallest.ai/waves/v1/tts/live"
+    tts_model: str = "lightning_v3.1_pro"  # lightning_v3.1 was retired 2026-11-30
+    tts_voice_id: str = "kaustubh"  # Indian-accent male voice; speaks Hindi + English
+    tts_sample_rate: Literal[8000, 16000, 24000, 44100] = 24000  # Hz. 22050 is rejected by Smallest
+    tts_language: str = ""  # "" = omit (Smallest then speaks English + Hindi code-switching); or en / hi ...
+    tts_speed: float = 1.0
+    tts_max_chars_per_session: int = 20000  # TTS is billed per character; 0 = unlimited
+    tts_first_audio_timeout_s: float = 6.0  # no audio this long after the text was sent = TTS failed
+    tts_max_reconnects: int = 5
+
+    # Echo the user's mic audio back (Phase 1 debugging aid). The same player now plays the agent's voice.
+    echo_enabled: bool = False
 
     # --- Safety limits (a forgotten browser tab must not burn credits) ---
     max_session_s: float = 1800  # 30 min; 0 = unlimited
