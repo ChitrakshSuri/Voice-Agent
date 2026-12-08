@@ -18,6 +18,9 @@ const ui = {
   meter: $('meter'), dot: $('dot'), conn: $('conn'), agent: $('agent'),
   rtt: $('rtt'), stats: $('stats'), transcript: $('transcript'), vad: $('vad'),
 };
+const stars = [...document.querySelectorAll('#stars .star')]; // the mic level, as ten gold stars
+const root = document.documentElement;
+const setPage = (key, value) => { document.body.dataset[key] = value; }; // the page look is driven by data attributes
 
 // Everything that must be cleaned up on Stop lives in this object.
 let s = null;
@@ -31,10 +34,12 @@ const newSession = () => ({
 function setConn(text, kind = '') {
   ui.conn.textContent = text;
   ui.dot.className = 'dot ' + kind;
+  setPage('conn', kind || 'off');
 }
 function setSpeaking(on) {
   ui.vad.textContent = on ? 'Speaking' : 'Silent';
   ui.vad.classList.toggle('speaking', on);
+  setPage('user', on ? 'speaking' : 'silent');
 }
 function showError(msg) { ui.error.textContent = msg || ''; }
 function renderStats() {
@@ -55,7 +60,7 @@ function addTranscript({ role = 'user', text, final = true }) {
     const who = document.createElement('b');
     who.textContent = role === 'assistant' ? 'Agent:' : 'You:';
     el.append(who, document.createElement('span'));
-    el.className = 'line interim';
+    el.className = `line interim ${role}`;
     ui.transcript.append(el);
     s.interim[role] = el;
   }
@@ -71,6 +76,9 @@ function addTranscript({ role = 'user', text, final = true }) {
 function meterLoop() {
   if (!s) return;
   ui.meter.style.width = `${Math.round(s.level * 100)}%`;
+  root.style.setProperty('--level', s.level.toFixed(2));
+  const lit = Math.round(s.level * stars.length);
+  stars.forEach((st, i) => st.classList.toggle('lit', i < lit));
   s.level *= 0.85; // fast attack (set on each frame), smooth decay
   s.rafId = requestAnimationFrame(meterLoop);
 }
@@ -165,7 +173,7 @@ function onServerMessage(me, data) {
       }
       break;
     case 'state':
-      if (typeof msg.state === 'string') ui.agent.textContent = msg.state;
+      if (typeof msg.state === 'string') { ui.agent.textContent = msg.state; setPage('agent', msg.state); }
       break;
     case 'vad':
       setSpeaking(msg.speaking === true);
@@ -225,6 +233,7 @@ async function start() {
   me.statsTimer = setInterval(renderStats, 500);
   ui.toggle.textContent = 'Stop';
   ui.toggle.classList.add('stop');
+  setPage('running', '1');
   ui.toggle.disabled = false;
 }
 
@@ -264,6 +273,10 @@ function stop() {
   ui.toggle.classList.remove('stop');
   ui.toggle.disabled = false;
   ui.meter.style.width = '0';
+  root.style.setProperty('--level', '0');
+  stars.forEach((st) => st.classList.remove('lit'));
+  setPage('running', '0');
+  setPage('agent', 'idle');
   ui.agent.textContent = '-';
   ui.rtt.textContent = '-';
   setSpeaking(false);
@@ -279,3 +292,15 @@ ui.echo.addEventListener('change', () => {
   if (!ui.echo.checked && s) s.player.flush();
 });
 window.addEventListener('beforeunload', () => { if (s) teardown(s); });
+
+// Decoration: the loose googly eyes follow the pointer (and the buddy's eyes do too while it is idle/listening).
+const googlyPupils = [...document.querySelectorAll('.googly .pupil')];
+window.addEventListener('pointermove', (ev) => {
+  for (const p of googlyPupils) {
+    const r = p.parentElement.getBoundingClientRect();
+    const dx = ev.clientX - (r.left + r.width / 2), dy = ev.clientY - (r.top + r.height / 2);
+    const d = Math.hypot(dx, dy) || 1, reach = Math.min(14, d / 12);
+    p.style.setProperty('--px', `${(dx / d) * reach}px`);
+    p.style.setProperty('--py', `${(dy / d) * reach}px`);
+  }
+}, { passive: true });

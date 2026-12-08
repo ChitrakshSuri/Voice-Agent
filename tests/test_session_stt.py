@@ -1,6 +1,7 @@
 """Session wiring: VAD -> gate -> STT -> turn detector, using a FAKE VAD model and FAKE STT."""
 import asyncio
 import json
+import time
 import logging
 
 import numpy as np
@@ -138,11 +139,11 @@ def test_slow_stt_falls_back_to_timeout_with_interim_text():
         for f in FRAMES:
             ws.send_bytes(f)
         read_until(ws, lambda t: any(m.get("type") == "vad" and not m["speaking"] for m in t))
-        for _ in range(300):  # STT never answers Finalize: the timer must end the turn
-            if rec.find("turn_end"):
-                break
+        deadline = time.monotonic() + 5
+        while not rec.find("turn_end") and time.monotonic() < deadline:  # STT never answers Finalize: the timer must end the turn
             ws.send_json({"type": "ping"})
             ws.receive()
+            time.sleep(0.02)
     turn = rec.find("turn_end")[0]
     assert (turn.reason, turn.text) == ("timeout", "hello")  # the interim words, not nothing
     assert 250 <= turn.speech_end_to_final_ms <= 1500

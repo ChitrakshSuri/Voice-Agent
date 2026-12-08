@@ -28,3 +28,20 @@ def test_client_scripts_served_as_javascript(client, name):
 def test_api_routes_not_shadowed_by_static(client):
     assert client.get("/health").json() == {"status": "ok"}
     assert client.get("/nope.txt").status_code == 404
+
+
+def test_stylesheet_is_served_and_linked(client):
+    css = client.get("/style.css")
+    assert css.status_code == 200 and "text/css" in css.headers["content-type"]
+    assert 'href="style.css"' in client.get("/").text
+
+
+def test_every_element_id_app_js_uses_exists_in_the_page(client):
+    import re
+    from pathlib import Path
+
+    html = client.get("/").text
+    js = (Path(__file__).resolve().parent.parent / "client" / "app.js").read_text()
+    wanted = set(re.findall(r"\$\('([A-Za-z]+)'\)", js)) | set(re.findall(r"#(stars)", js))
+    missing = {i for i in wanted if f'id="{i}"' not in html}
+    assert not missing, f"app.js looks up ids that index.html does not have: {missing}"
