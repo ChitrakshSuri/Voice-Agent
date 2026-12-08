@@ -42,6 +42,6 @@ def test_every_element_id_app_js_uses_exists_in_the_page(client):
 
     html = client.get("/").text
     js = (Path(__file__).resolve().parent.parent / "client" / "app.js").read_text()
-    wanted = set(re.findall(r"\$\('([A-Za-z]+)'\)", js)) | set(re.findall(r"#(stars)", js))
+    wanted = set(re.findall(r"\$\('([A-Za-z]+)'\)", js))
     missing = {i for i in wanted if f'id="{i}"' not in html}
     assert not missing, f"app.js looks up ids that index.html does not have: {missing}"

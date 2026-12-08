@@ -15,7 +15,7 @@ control messages (`ping`, `pong`, `state`, `transcript`, `clear_audio`), see `ap
 
 ```bash
 cp .env.example .env              # keys not needed yet
-docker compose up --build         # serves on http://localhost:8001
+docker compose up --build         # backend: http://localhost:8001   frontend (nginx): http://localhost:3000
 ```
 
 (Host port 8001 maps to container port 8000; override with `HOST_PORT=9000 docker compose up`.)
@@ -193,3 +193,9 @@ docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest -q -s tests/test_tts_live
 The live test saves `tests/output/hinglish_kaustubh_24000.wav`: **listen to it** to judge the voice and sample rate (try `TTS_SAMPLE_RATE=16000` or `44100` to compare).
 
 **In the browser (headphones on):** `docker compose up`, open http://localhost:8001, Start, say something. You should see `You:` fill in, the state go **thinking -> speaking -> listening**, the `Agent:` text grow, and **hear the reply starting about 1-1.5 s after you stop talking**. Talk while it speaks: it keeps going and ignores you (barge-in comes in Phase 9). Talk right after you stop and before it starts: the pending answer is dropped.
+
+
+## Frontend container (port 3000)
+
+The browser client now has its own container (`web`, nginx, `frontend/`). Open <http://localhost:3000>.
+nginx serves `client/` and forwards `/ws` and `/health` to the backend container, so the browser talks to one origin and the client needs no CORS or hard-coded backend URL. The backend still serves the same client on <http://localhost:8001> (handy for tests). Change the port with `WEB_PORT`. The UI is a call screen: a voice orb that shows who is talking, one big button, and live captions as a chat.

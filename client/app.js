@@ -6,9 +6,9 @@ const BACKOFF_MAX_MS = 10_000;
 // Server close codes that mean "stop": reconnecting would defeat the idle/session/audio limits.
 const TERMINAL_CLOSE = {
   4408: 'Disconnected: no audio received (idle).',
-  4409: 'Session time limit reached. Press Start to begin a new session.',
-  4410: 'Audio limit for this session reached. Press Start to begin a new session.',
-  4411: 'Conversation limit for this session reached. Press Start to begin a new session.',
+  4409: 'Session time limit reached. Press Start talking to begin a new session.',
+  4410: 'Audio limit for this session reached. Press Start talking to begin a new session.',
+  4411: 'Conversation limit for this session reached. Press Start talking to begin a new session.',
 };
 const MAX_BUFFERED_BYTES = 256 * 1024; // drop mic frames rather than build a backlog
 
@@ -18,7 +18,8 @@ const ui = {
   meter: $('meter'), dot: $('dot'), conn: $('conn'), agent: $('agent'),
   rtt: $('rtt'), stats: $('stats'), transcript: $('transcript'), vad: $('vad'),
 };
-const stars = [...document.querySelectorAll('#stars .star')]; // the mic level, as ten gold stars
+const stars = [...document.querySelectorAll('#stars .bar')]; // the mic level, as a row of bars
+const STATE_LABEL = { idle: 'ready', listening: 'listening', thinking: 'thinking', speaking: 'speaking' };
 const root = document.documentElement;
 const setPage = (key, value) => { document.body.dataset[key] = value; }; // the page look is driven by data attributes
 
@@ -37,7 +38,7 @@ function setConn(text, kind = '') {
   setPage('conn', kind || 'off');
 }
 function setSpeaking(on) {
-  ui.vad.textContent = on ? 'Speaking' : 'Silent';
+  ui.vad.textContent = on ? 'You: speaking' : 'You: quiet';
   ui.vad.classList.toggle('speaking', on);
   setPage('user', on ? 'speaking' : 'silent');
 }
@@ -58,7 +59,7 @@ function addTranscript({ role = 'user', text, final = true }) {
   if (!el) {
     el = document.createElement('div');
     const who = document.createElement('b');
-    who.textContent = role === 'assistant' ? 'Agent:' : 'You:';
+    who.textContent = role === 'assistant' ? 'Agent' : 'You';
     el.append(who, document.createElement('span'));
     el.className = `line interim ${role}`;
     ui.transcript.append(el);
@@ -173,7 +174,7 @@ function onServerMessage(me, data) {
       }
       break;
     case 'state':
-      if (typeof msg.state === 'string') { ui.agent.textContent = msg.state; setPage('agent', msg.state); }
+      if (typeof msg.state === 'string') { ui.agent.textContent = STATE_LABEL[msg.state] || msg.state; setPage('agent', msg.state); }
       break;
     case 'vad':
       setSpeaking(msg.speaking === true);
@@ -231,7 +232,7 @@ async function start() {
   connect();
   me.rafId = requestAnimationFrame(meterLoop);
   me.statsTimer = setInterval(renderStats, 500);
-  ui.toggle.textContent = 'Stop';
+  ui.toggle.textContent = 'End call';
   ui.toggle.classList.add('stop');
   setPage('running', '1');
   ui.toggle.disabled = false;
@@ -269,7 +270,7 @@ function stop() {
   if (!s) return;
   teardown(s);
   s = null;
-  ui.toggle.textContent = 'Start';
+  ui.toggle.textContent = 'Start talking';
   ui.toggle.classList.remove('stop');
   ui.toggle.disabled = false;
   ui.meter.style.width = '0';
@@ -277,7 +278,7 @@ function stop() {
   stars.forEach((st) => st.classList.remove('lit'));
   setPage('running', '0');
   setPage('agent', 'idle');
-  ui.agent.textContent = '-';
+  ui.agent.textContent = 'idle';
   ui.rtt.textContent = '-';
   setSpeaking(false);
   setConn('Disconnected');
@@ -292,15 +293,3 @@ ui.echo.addEventListener('change', () => {
   if (!ui.echo.checked && s) s.player.flush();
 });
 window.addEventListener('beforeunload', () => { if (s) teardown(s); });
-
-// Decoration: the loose googly eyes follow the pointer (and the buddy's eyes do too while it is idle/listening).
-const googlyPupils = [...document.querySelectorAll('.googly .pupil')];
-window.addEventListener('pointermove', (ev) => {
-  for (const p of googlyPupils) {
-    const r = p.parentElement.getBoundingClientRect();
-    const dx = ev.clientX - (r.left + r.width / 2), dy = ev.clientY - (r.top + r.height / 2);
-    const d = Math.hypot(dx, dy) || 1, reach = Math.min(14, d / 12);
-    p.style.setProperty('--px', `${(dx / d) * reach}px`);
-    p.style.setProperty('--py', `${(dy / d) * reach}px`);
-  }
-}, { passive: true });

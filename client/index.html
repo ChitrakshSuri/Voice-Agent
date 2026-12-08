@@ -4,177 +4,61 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Voice Agent</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23f5b800' d='M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%23ee6a2c'/%3E%3Crect x='9' y='5' width='6' height='10' rx='3' fill='white'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-agent="idle" data-conn="off" data-user="silent" data-running="0">
+  <div class="app">
 
-  <!-- ===== HERO: sky, hills and the buddy whose face shows what the agent is doing ===== -->
-  <header class="hero">
-    <div class="sun"></div>
-    <div class="cloud c1"></div><div class="cloud c2"></div><div class="cloud c3"></div>
-    <div class="hill h1"></div><div class="hill h2"></div>
+    <header class="topbar">
+      <div class="brand"><span class="logo" aria-hidden="true"></span><b>Voice Agent</b></div>
+      <div class="langs" aria-label="Languages"><span>English</span><span>Hindi</span><span>Hinglish</span></div>
+      <div class="link-pill" title="Connection"><span id="dot" class="dot"></span><span id="conn">Disconnected</span></div>
+    </header>
 
-    <h1 class="title" aria-label="Voice Agent">
-      <span class="script t1">Voice</span>
-      <span class="script t2">Agent</span>
-    </h1>
-    <p class="tagline"><span class="script">talk</span><span class="pill-tag">English &nbsp;|&nbsp; हिन्दी &nbsp;|&nbsp; Hinglish</span></p>
-
-    <div class="buddy" id="buddy" aria-hidden="true">
-      <div class="alert">!</div>
-      <div class="thought"><i></i><i></i><i></i></div>
-      <div class="antenna"><svg viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg></div>
-      <div class="b-body">
-        <div class="b-eyes">
-          <span class="eye"><i class="pupil"></i></span>
-          <span class="eye"><i class="pupil"></i></span>
+    <main class="layout">
+      <!-- LEFT: the call. The orb shows who is talking; the button starts and ends the call. -->
+      <section class="call" aria-label="Voice call">
+        <div class="stage" aria-hidden="true">
+          <div class="ring r3"></div><div class="ring r2"></div><div class="ring r1"></div>
+          <div class="orb">
+            <div class="face"><span class="eye"></span><span class="eye"></span><span class="mouth"></span></div>
+            <div class="dots"><i></i><i></i><i></i></div>
+          </div>
         </div>
-        <div class="b-cheek l"></div><div class="b-cheek r"></div>
-        <div class="b-mouth"></div>
-      </div>
-      <div class="b-arm l"></div><div class="b-arm r"></div>
-      <div class="b-foot l"></div><div class="b-foot r"></div>
-    </div>
 
-    <svg class="tear" viewBox="0 0 1200 80" preserveAspectRatio="none" aria-hidden="true">
-      <path class="fibre" d="M0,80 L0.0,25.1670706115321 L13.3,19.75423870268593 L26.7,34.11187575758812 L40.0,13.227368516111177 L53.3,27.322372137693588 L66.7,22.070169322652998 L80.0,17.67354261758574 L93.3,30.861849631711934 L106.7,11.207367246328872 L120.0,22.509741827922966 L133.3,12.855654934556286 L146.7,13.366688669446889 L160.0,24.77970184273085 L173.3,36.91298802985805 L186.7,14.601972954388303 L200.0,15.332748827080511 L213.3,29.951572009002625 L226.7,38.4540285831578 L240.0,29.73072978965114 L253.3,27.724783404200764 L266.7,41.82394925708782 L280.0,14.423931464566227 L293.3,37.94074199527302 L306.7,22.50960065959601 L320.0,13.43194314579032 L333.3,19.496264080463618 L346.7,23.839755925648582 L360.0,38.896105473075814 L373.3,20.48298496957253 L386.7,28.439031255130146 L400.0,30.09183065856218 L413.3,20.228296749682592 L426.7,29.374316525485668 L440.0,11.2979825729495 L453.3,11.238780926744198 L466.7,16.470105483569316 L480.0,29.39842550217678 L493.3,23.720429217858747 L506.7,18.220604831122138 L520.0,25.40186625521085 L533.3,22.910119458235428 L546.7,18.21171494418077 L560.0,34.10887937627657 L573.3,28.80400709332917 L586.7,22.794659018990558 L600.0,30.01255190230783 L613.3,24.888403882647133 L626.7,35.51806205245662 L640.0,32.17911636842961 L653.3,20.013307516226263 L666.7,37.382737846097555 L680.0,19.09149541187692 L693.3,28.64482177363771 L706.7,33.92791567327947 L720.0,17.170677251330154 L733.3,23.387077292449327 L746.7,10.917500933985348 L760.0,30.441086705944016 L773.3,32.51805513373744 L786.7,31.630843024972485 L800.0,34.79150888421145 L813.3,17.984765768361985 L826.7,36.10788458299761 L840.0,29.826059160337 L853.3,26.37282031119273 L866.7,26.14537940705691 L880.0,32.71633993137735 L893.3,39.724875527506455 L906.7,30.128009941751777 L920.0,34.506600242317354 L933.3,16.269574287262415 L946.7,30.688921577834897 L960.0,30.033598334089433 L973.3,38.13633627627469 L986.7,38.17550326721625 L1000.0,21.26073917994303 L1013.3,26.03243913070542 L1026.7,30.337319960382104 L1040.0,11.384333384825482 L1053.3,28.392089974188757 L1066.7,21.579408404727126 L1080.0,19.121030389973285 L1093.3,17.14862867828534 L1106.7,37.046663546602986 L1120.0,18.518984163005715 L1133.3,17.713915920252678 L1146.7,24.041109793948042 L1160.0,36.244500346839665 L1173.3,11.531841205930924 L1186.7,21.82349660337652 L1200.0,26.63534831239224 L1200.0,80 Z"/>
-      <path class="paper" d="M0,80 L0.0,29.1 L13.3,24.2 L26.7,38.2 L40.0,22.0 L53.3,35.0 L66.7,30.2 L80.0,21.6 L93.3,34.2 L106.7,21.0 L120.0,32.1 L133.3,22.0 L146.7,22.5 L160.0,31.9 L173.3,43.2 L186.7,23.5 L200.0,26.3 L213.3,37.6 L226.7,46.5 L240.0,36.2 L253.3,31.1 L266.7,47.3 L280.0,21.3 L293.3,44.0 L306.7,28.1 L320.0,24.0 L333.3,23.3 L346.7,28.6 L360.0,42.9 L373.3,25.1 L386.7,36.3 L400.0,37.9 L413.3,30.4 L426.7,35.3 L440.0,21.8 L453.3,21.7 L466.7,25.8 L480.0,39.1 L493.3,32.0 L506.7,28.8 L520.0,36.4 L533.3,32.7 L546.7,28.4 L560.0,42.2 L573.3,39.6 L586.7,26.8 L600.0,36.1 L613.3,34.7 L626.7,44.5 L640.0,40.4 L653.3,28.1 L666.7,47.4 L680.0,23.3 L693.3,31.7 L706.7,41.2 L720.0,24.3 L733.3,33.7 L746.7,21.1 L760.0,38.7 L773.3,41.4 L786.7,36.0 L800.0,44.5 L813.3,28.8 L826.7,39.5 L840.0,36.6 L853.3,36.2 L866.7,32.8 L880.0,43.5 L893.3,46.5 L906.7,33.3 L920.0,38.6 L933.3,21.7 L946.7,39.6 L960.0,38.1 L973.3,47.8 L986.7,43.0 L1000.0,28.0 L1013.3,30.8 L1026.7,38.7 L1040.0,20.6 L1053.3,32.9 L1066.7,24.7 L1080.0,23.3 L1093.3,21.7 L1106.7,41.5 L1120.0,23.6 L1133.3,26.9 L1146.7,30.9 L1160.0,44.4 L1173.3,22.3 L1186.7,32.6 L1200.0,35.4 L1200.0,80 Z"/>
-    </svg>
-  </header>
+        <p class="status"><span class="status-label">Agent is</span> <span id="agent" class="status-value">idle</span></p>
+        <p class="hint" id="hint">Press the mic and just start talking. Hindi, English or Hinglish all work.</p>
 
-  <!-- ===== BOARD: the scrapbook page ===== -->
-  <main class="board">
-    <div id="error" class="error-note" role="alert"></div>
+        <div id="stars" class="bars" title="Your mic level" aria-hidden="true"><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i><i class="bar"></i></div>
+        <div class="meter-hidden"><div id="meter"></div></div>
 
-    <section class="sticky" aria-label="Conversation">
-      <span class="tape"></span>
-      <h2 class="script">Notes</h2>
-      <div id="transcript" aria-live="polite"></div>
-    </section>
+        <div class="actions">
+          <button id="toggle" type="button">Start talking</button>
+          <span id="vad" class="pill" title="Server-side voice activity detection">You: quiet</span>
+        </div>
 
-    <aside class="nametag" aria-label="Agent status">
-      <div class="nt-head"><b>HELLO</b><span>my name is</span></div>
-      <div class="nt-name script">Voice Agent :)</div>
-      <div class="status"><span class="status-label">right now</span><span id="agent" class="status-value">-</span></div>
-    </aside>
+        <div id="error" class="error-note" role="alert"></div>
+        <label id="echoLabel" class="echo" hidden><input type="checkbox" id="echo"> Hear echo (debug)</label>
+        <div id="echoWarn" class="warn" hidden>Echo is on: use <b>headphones</b>, or the speaker will feed back into the mic.</div>
+      </section>
 
-    <section class="controls" aria-label="Controls">
-      <button id="toggle" type="button">Start</button>
-      <div class="level">
-        <div id="stars" class="stars" title="Mic level" aria-hidden="true"><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg><svg class="star" viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg></div>
-        <span id="vad" class="pill" title="Server-side voice activity detection">Silent</span>
-      </div>
-      <div class="meter-hidden"><div id="meter"></div></div>
-      <label id="echoLabel" class="echo" hidden><input type="checkbox" id="echo"> Hear echo (debug)</label>
-      <div id="echoWarn" class="warn" hidden>Echo is on: use <b>headphones</b>, or the speaker will feed back into the mic.</div>
-    </section>
+      <!-- RIGHT: live captions of the conversation -->
+      <section class="chat" aria-label="Conversation">
+        <div class="chat-head"><b>Conversation</b><span>live captions</span></div>
+        <div id="transcript" aria-live="polite"></div>
+        <p class="empty">Nothing said yet.<br>Start a call and your words will show up here as you speak.</p>
+      </section>
+    </main>
 
-    <aside class="clipnote" aria-label="Connection details">
-      <span class="clip"></span>
-      <h3 class="script">Connection</h3>
-      <dl>
-        <dt>Link</dt><dd><span id="dot" class="dot"></span><span id="conn">Disconnected</span></dd>
-        <dt>Ping</dt><dd id="rtt">-</dd>
-        <dt>Audio</dt><dd id="stats">-</dd>
+    <footer class="foot">
+      <span class="tip"><b>Use headphones.</b> The agent ignores you while it speaks, so it will not answer its own voice.</span>
+      <dl class="stats">
+        <div><dt>Ping</dt><dd id="rtt">-</dd></div>
+        <div><dt>Audio</dt><dd id="stats">-</dd></div>
       </dl>
-    </aside>
-
-    <aside class="postit">
-      <span class="pin"></span>
-      <b>Use headphones!</b>
-      <p>Until barge-in exists (Phase 9) the agent ignores you while it speaks, so it will not answer its own voice.</p>
-    </aside>
-
-    <!-- loose googly eyes that follow your pointer, stars, a heart and a flower: pure decoration -->
-    <div class="googly" aria-hidden="true"><span class="eye"><i class="pupil"></i></span><span class="eye"><i class="pupil"></i></span></div>
-    <svg class="deco heart" viewBox="0 0 120 110" aria-hidden="true"><path d="M60 100C20 70 6 48 14 28 22 10 48 8 60 30 72 8 98 10 106 28c8 20-6 42-46 72z"/></svg>
-    <svg class="deco flower f1" viewBox="0 0 100 100" aria-hidden="true"><g><circle cx="50" cy="22" r="17"/><circle cx="78" cy="42" r="17"/><circle cx="67" cy="75" r="17"/><circle cx="33" cy="75" r="17"/><circle cx="22" cy="42" r="17"/></g><circle class="core" cx="50" cy="52" r="9"/></svg>
-    <svg class="deco flower f2" viewBox="0 0 100 100" aria-hidden="true"><g><circle cx="50" cy="22" r="17"/><circle cx="78" cy="42" r="17"/><circle cx="67" cy="75" r="17"/><circle cx="33" cy="75" r="17"/><circle cx="22" cy="42" r="17"/></g><circle class="core" cx="50" cy="52" r="9"/></svg>
-    <span class="gold g1"><svg viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg></span><span class="gold g2"><svg viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg></span><span class="gold g3"><svg viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg></span>
-    <span class="gold g4"><svg viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg></span><span class="gold g5"><svg viewBox="0 0 24 24"><path d="M12 1.5l3.1 6.6 7.2.9-5.3 5 1.4 7.2L12 17.6 5.6 21.2 7 14l-5.3-5 7.2-.9z"/></svg></span>
-  </main>
-
-  <footer class="grass" aria-hidden="true">
-    <svg viewBox="0 0 1200 90" preserveAspectRatio="none"><path fill="#46a84a" d="M0,90 Q5,56 27,33 Q21,59 24,90Z"/>
-<path fill="#46a84a" d="M15,90 Q19,67 42,51 Q41,68 47,90Z"/>
-<path fill="#2f7d32" d="M33,90 Q31,69 41,55 Q52,71 63,90Z"/>
-<path fill="#46a84a" d="M49,90 Q50,54 69,30 Q73,57 81,90Z"/>
-<path fill="#2f7d32" d="M71,90 Q67,54 73,30 Q87,57 99,90Z"/>
-<path fill="#2f7d32" d="M91,90 Q95,71 113,58 Q107,73 108,90Z"/>
-<path fill="#3b9a3f" d="M110,90 Q107,55 110,32 Q122,58 132,90Z"/>
-<path fill="#256428" d="M128,90 Q128,53 139,28 Q145,56 153,90Z"/>
-<path fill="#256428" d="M143,90 Q138,45 141,15 Q157,49 169,90Z"/>
-<path fill="#2f7d32" d="M157,90 Q152,64 151,46 Q166,66 177,90Z"/>
-<path fill="#2f7d32" d="M171,90 Q176,61 204,41 Q198,63 203,90Z"/>
-<path fill="#46a84a" d="M184,90 Q183,70 196,57 Q206,72 217,90Z"/>
-<path fill="#256428" d="M199,90 Q201,66 218,50 Q219,68 225,90Z"/>
-<path fill="#2f7d32" d="M210,90 Q213,44 230,14 Q228,48 232,90Z"/>
-<path fill="#46a84a" d="M222,90 Q221,72 235,59 Q241,73 250,90Z"/>
-<path fill="#3b9a3f" d="M234,90 Q231,59 236,39 Q249,62 260,90Z"/>
-<path fill="#2f7d32" d="M249,90 Q254,61 278,41 Q270,63 272,90Z"/>
-<path fill="#2f7d32" d="M262,90 Q260,49 272,21 Q283,52 296,90Z"/>
-<path fill="#2f7d32" d="M275,90 Q276,47 291,19 Q292,51 298,90Z"/>
-<path fill="#256428" d="M285,90 Q280,59 277,39 Q293,62 304,90Z"/>
-<path fill="#3b9a3f" d="M305,90 Q302,70 306,56 Q318,72 328,90Z"/>
-<path fill="#46a84a" d="M315,90 Q311,54 313,30 Q327,57 338,90Z"/>
-<path fill="#256428" d="M335,90 Q337,61 349,41 Q350,63 354,90Z"/>
-<path fill="#3b9a3f" d="M356,90 Q353,65 360,48 Q374,67 387,90Z"/>
-<path fill="#2f7d32" d="M374,90 Q370,58 371,37 Q386,61 397,90Z"/>
-<path fill="#46a84a" d="M386,90 Q383,44 385,14 Q395,48 402,90Z"/>
-<path fill="#3b9a3f" d="M399,90 Q397,55 407,31 Q418,58 430,90Z"/>
-<path fill="#2f7d32" d="M420,90 Q420,68 436,54 Q443,70 454,90Z"/>
-<path fill="#256428" d="M433,90 Q428,66 432,50 Q451,68 466,90Z"/>
-<path fill="#3b9a3f" d="M448,90 Q446,71 451,58 Q460,72 469,90Z"/>
-<path fill="#3b9a3f" d="M459,90 Q458,59 463,38 Q470,62 478,90Z"/>
-<path fill="#256428" d="M476,90 Q475,58 488,37 Q498,61 509,90Z"/>
-<path fill="#256428" d="M498,90 Q498,54 506,29 Q509,57 514,90Z"/>
-<path fill="#2f7d32" d="M512,90 Q512,70 530,56 Q536,72 546,90Z"/>
-<path fill="#256428" d="M533,90 Q536,52 558,26 Q556,55 562,90Z"/>
-<path fill="#46a84a" d="M547,90 Q551,46 574,17 Q571,50 575,90Z"/>
-<path fill="#46a84a" d="M568,90 Q563,58 559,36 Q575,60 585,90Z"/>
-<path fill="#2f7d32" d="M583,90 Q578,70 576,57 Q590,72 599,90Z"/>
-<path fill="#46a84a" d="M605,90 Q603,51 617,25 Q626,54 636,90Z"/>
-<path fill="#2f7d32" d="M620,90 Q623,70 644,56 Q644,71 651,90Z"/>
-<path fill="#2f7d32" d="M634,90 Q639,71 659,59 Q651,73 651,90Z"/>
-<path fill="#2f7d32" d="M650,90 Q647,45 654,16 Q666,49 677,90Z"/>
-<path fill="#256428" d="M664,90 Q664,54 674,31 Q677,57 683,90Z"/>
-<path fill="#256428" d="M682,90 Q680,46 688,17 Q697,50 706,90Z"/>
-<path fill="#3b9a3f" d="M694,90 Q699,49 721,21 Q715,52 718,90Z"/>
-<path fill="#46a84a" d="M709,90 Q705,63 709,45 Q724,65 735,90Z"/>
-<path fill="#256428" d="M723,90 Q718,71 724,58 Q741,72 755,90Z"/>
-<path fill="#46a84a" d="M743,90 Q748,58 767,37 Q760,61 761,90Z"/>
-<path fill="#46a84a" d="M758,90 Q760,53 778,28 Q778,56 783,90Z"/>
-<path fill="#256428" d="M771,90 Q773,64 791,47 Q794,66 802,90Z"/>
-<path fill="#3b9a3f" d="M788,90 Q783,49 782,22 Q798,53 810,90Z"/>
-<path fill="#3b9a3f" d="M803,90 Q801,50 804,23 Q814,53 823,90Z"/>
-<path fill="#256428" d="M823,90 Q819,69 826,54 Q842,70 856,90Z"/>
-<path fill="#3b9a3f" d="M844,90 Q844,66 857,50 Q864,68 873,90Z"/>
-<path fill="#3b9a3f" d="M863,90 Q858,57 861,34 Q879,59 892,90Z"/>
-<path fill="#3b9a3f" d="M876,90 Q876,52 888,27 Q892,55 898,90Z"/>
-<path fill="#46a84a" d="M891,90 Q886,46 891,17 Q908,50 921,90Z"/>
-<path fill="#46a84a" d="M902,90 Q907,54 929,30 Q924,57 927,90Z"/>
-<path fill="#256428" d="M919,90 Q922,58 944,36 Q942,60 947,90Z"/>
-<path fill="#2f7d32" d="M935,90 Q937,66 956,50 Q956,68 962,90Z"/>
-<path fill="#256428" d="M947,90 Q952,44 980,13 Q975,48 979,90Z"/>
-<path fill="#2f7d32" d="M960,90 Q960,72 975,59 Q981,73 989,90Z"/>
-<path fill="#2f7d32" d="M976,90 Q975,50 988,23 Q994,53 1001,90Z"/>
-<path fill="#256428" d="M988,90 Q983,60 987,39 Q1005,62 1020,90Z"/>
-<path fill="#46a84a" d="M1006,90 Q1012,58 1041,37 Q1035,61 1039,90Z"/>
-<path fill="#3b9a3f" d="M1028,90 Q1023,45 1025,14 Q1041,48 1053,90Z"/>
-<path fill="#3b9a3f" d="M1043,90 Q1044,48 1058,20 Q1062,52 1069,90Z"/>
-<path fill="#46a84a" d="M1059,90 Q1057,56 1068,33 Q1079,59 1090,90Z"/>
-<path fill="#3b9a3f" d="M1081,90 Q1079,54 1090,31 Q1101,57 1112,90Z"/>
-<path fill="#2f7d32" d="M1102,90 Q1099,55 1104,32 Q1117,58 1128,90Z"/>
-<path fill="#46a84a" d="M1118,90 Q1123,71 1149,59 Q1142,73 1145,90Z"/>
-<path fill="#3b9a3f" d="M1135,90 Q1131,68 1137,54 Q1154,70 1169,90Z"/>
-<path fill="#46a84a" d="M1146,90 Q1151,60 1175,40 Q1169,63 1171,90Z"/>
-<path fill="#46a84a" d="M1159,90 Q1158,68 1169,54 Q1175,70 1183,90Z"/>
-<path fill="#256428" d="M1175,90 Q1170,60 1167,40 Q1183,62 1193,90Z"/>
-<path fill="#3b9a3f" d="M1187,90 Q1183,71 1191,59 Q1204,73 1217,90Z"/>
-<path fill="#46a84a" d="M1197,90 Q1194,51 1198,25 Q1209,54 1218,90Z"/></svg>
-  </footer>
-
+    </footer>
+  </div>
   <script type="module" src="app.js"></script>
 </body>
 </html>
