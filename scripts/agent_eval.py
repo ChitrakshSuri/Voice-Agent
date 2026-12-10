@@ -1,5 +1,7 @@
 """Evaluate the agent runtime across Quick / Balanced / Deep with REAL Claude calls and the real knowledge tools.
-  docker compose exec -e PYTHONPATH=/srv app python scripts/agent_eval.py [--modes quick,balanced,deep] [--visibility owner|public] [--no-judge]
+  docker compose exec -e PYTHONPATH=/srv app python scripts/agent_eval.py [--impl custom|langgraph] [--preretrieve] [--modes quick,balanced,deep] [--visibility owner|public] [--no-judge]
+  --impl picks the orchestrator under test (the previous custom loop or the LangGraph agent); --preretrieve turns on LangGraph's retrieval node.
+  Run both with the same questions to compare them; results go to --out (default docs/agent_eval_results.json).
 
 Visibility: `owner` reads private + unverified records (the reviewed knowledge is still private until you approve it);
 `public` is exactly what an anonymous visitor gets. Say which one you ran when you quote results.
@@ -80,8 +82,12 @@ async def main() -> None:
     ap.add_argument("--visibility", default="owner", choices=["owner", "public"])
     ap.add_argument("--no-judge", action="store_true")
     ap.add_argument("--out", default="docs/agent_eval_results.json")
+    ap.add_argument("--impl", default="custom", choices=["custom", "langgraph"])
+    ap.add_argument("--preretrieve", action="store_true")
     a = ap.parse_args()
     st = get_settings()
+    if a.preretrieve:
+        st = st.model_copy(update={"agent_preretrieve": "all"})
     client = anthropic.AsyncAnthropic(api_key=st.anthropic_api_key.get_secret_value(), max_retries=0, timeout=anthropic.Timeout(90.0, connect=5.0))
     db = Database(st.database_url)
     svc = KnowledgeService(Repository(db), make_embedder(st), top_k=st.knowledge_top_k)
@@ -90,7 +96,12 @@ async def main() -> None:
     for mode in [ModelMode(m) for m in a.modes.split(",")]:
         for q, groups, tools_any, argexp, must_not, unknown in QUESTIONS:
             reg = Recording(KnowledgeTools(svc, public_only=a.visibility == "public"))
-            rt = AgentRuntime(ClaudeChatModel(client, st.agent_first_token_timeout_s), reg, st)
+            if a.impl == "langgraph":
+                from app.agent.graph import LangGraphAgent, make_claude
+                key = st.anthropic_api_key.get_secret_value()
+                rt = LangGraphAgent(lambda m, t: make_claude(st, m, t, key), reg, st, retriever=lambda q, po: svc.retrieve(q, public_only=po))
+            else:
+                rt = AgentRuntime(ClaudeChatModel(client, st.agent_first_token_timeout_s), reg, st)
             res = AgentResult("", model_for(mode, st), mode.value)
             events: list[dict] = []
             ctx = RunContext("eval", emit=lambda e: events.append(e.as_dict()))
@@ -131,7 +142,7 @@ async def main() -> None:
                       "first_token_ms_median": sorted(r["first_token_ms"] or 0 for r in rs)[n // 2], "total_ms_median": sorted(r["total_ms"] for r in rs)[n // 2],
                       "input_tokens": sum(r["input_tokens"] for r in rs), "output_tokens": sum(r["output_tokens"] for r in rs),
                       "cost_usd": None if any(r["cost_usd"] is None for r in rs) else round(sum(r["cost_usd"] for r in rs), 4)}
-    out = {"kind": "REAL provider calls (Anthropic) + real knowledge tools", "visibility": a.visibility, "when": time.strftime("%Y-%m-%d %H:%M"), "summary": summary, "rows": rows}
+    out = {"kind": "REAL provider calls (Anthropic) + real knowledge tools", "impl": a.impl, "preretrieve": a.preretrieve, "visibility": a.visibility, "when": time.strftime("%Y-%m-%d %H:%M"), "summary": summary, "rows": rows}
     with open(a.out, "w") as f:
         json.dump(out, f, indent=1, default=str)
     print(json.dumps(summary, indent=1))

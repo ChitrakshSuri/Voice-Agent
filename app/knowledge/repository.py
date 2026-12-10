@@ -50,6 +50,16 @@ def merged_months(intervals: list[tuple[date, date | None]], today: date) -> int
     return total
 
 
+# Embedding storage: 1024-dimensional vectors (hosted bge-m3) live in their own column pair next to the original 384-dimensional one, so the
+# old index stays intact until the new one is validated. Any other width uses the original column (legacy reshape path in reembed).
+VEC_COLUMNS = {1024: ("embedding_1024", "embedding_model_1024")}
+LEGACY_COLUMNS = ("embedding", "embedding_model")
+
+
+def vec_columns(dim: int) -> tuple[str, str]:
+    return VEC_COLUMNS.get(dim, LEGACY_COLUMNS)
+
+
 class Repository:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -158,12 +168,13 @@ class Repository:
 
     async def search_vector(self, embedding: list[float], limit: int, model_id: str, public_only=True, kinds=None, project_slug=None) -> list[dict]:
         """Only chunks embedded by `model_id` are compared: vectors of other models live in a different space."""
+        vcol, mcol = vec_columns(len(embedding))
         args: list = [vec_literal(embedding), model_id]
-        flt = self._chunk_filter(public_only, kinds, project_slug, args) + " AND c.embedding_model = $2"
+        flt = self._chunk_filter(public_only, kinds, project_slug, args) + f" AND c.{mcol} = $2"
         return await self._fetch(
-            f"""SELECT {self._CHUNK_COLS}, 1 - (c.embedding <=> $1::vector) AS score
+            f"""SELECT {self._CHUNK_COLS}, 1 - (c.{vcol} <=> $1::vector) AS score
                 FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id
-                WHERE {flt} ORDER BY c.embedding <=> $1::vector LIMIT {int(limit)}""", *args)
+                WHERE {flt} ORDER BY c.{vcol} <=> $1::vector LIMIT {int(limit)}""", *args)
 
     async def project_chunks(self, slug: str, limit: int, public_only=True) -> list[dict]:
         args: list = []
@@ -195,14 +206,16 @@ class Repository:
             return "skipped_verified"
         return "inserted" if rec["inserted"] else "updated"
 
-    async def document_state(self, source_uri: str) -> dict | None:
+    async def document_state(self, source_uri: str, dim: int = 384) -> dict | None:
+        _, mcol = vec_columns(dim)
         rows = await self._fetch(
-            """SELECT d.content_hash, d.visibility, d.verification_status,
-                      (SELECT min(c.embedding_model) FROM knowledge_chunks c WHERE c.document_id = d.id) AS embedding_model
+            f"""SELECT d.content_hash, d.visibility, d.verification_status,
+                      (SELECT min(c.{mcol}) FROM knowledge_chunks c WHERE c.document_id = d.id) AS embedding_model
                FROM knowledge_documents d WHERE d.source_uri = $1""", source_uri)
         return rows[0] if rows else None
 
     async def replace_document(self, doc: dict, chunks: list[tuple[int, str | None, str, list[float]]], model_id: str) -> int:
+        vcol, mcol = vec_columns(len(chunks[0][3])) if chunks else LEGACY_COLUMNS
         pool = await self.db.pool()
         async with pool.acquire() as con:
             async with con.transaction():
@@ -217,7 +230,7 @@ class Repository:
                     json.dumps(doc.get("metadata", {})), doc.get("source"), doc["visibility"], doc["verification_status"])
                 await con.execute("DELETE FROM knowledge_chunks WHERE document_id = $1", row["id"])
                 await con.executemany(
-                    "INSERT INTO knowledge_chunks (document_id, ordinal, heading, content, embedding, embedding_model) VALUES ($1,$2,$3,$4,$5::vector,$6)",
+                    f"INSERT INTO knowledge_chunks (document_id, ordinal, heading, content, {vcol}, {mcol}) VALUES ($1,$2,$3,$4,$5::vector,$6)",
                     [(row["id"], o, h, c, vec_literal(e), model_id) for o, h, c, e in chunks])
         return row["id"]
 
@@ -298,6 +311,18 @@ class Repository:
         async with pool.acquire() as con:
             await con.execute(f"UPDATE github_repos SET {sets}, updated_at = now() WHERE full_name = $1", full_name, *fields.values())
 
+    async def set_documents_project(self, source_uri_prefix: str, slug: str) -> None:
+        """Associate documents (by source prefix) with a project. Review state is untouched."""
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            await con.execute("UPDATE knowledge_documents SET project_slug = $2, updated_at = now() WHERE source_uri LIKE $1 AND project_slug IS DISTINCT FROM $2",
+                              source_uri_prefix + "%", slug)
+
+    async def alias_uris(self) -> set[str]:
+        """Source URIs that are registered as alternate provenance of a canonical document (metadata.also_at): sync must not re-create them."""
+        rows = await self._fetch("SELECT e->>'source_uri' AS u FROM knowledge_documents d, jsonb_array_elements(coalesce(d.metadata->'also_at', '[]'::jsonb)) e")
+        return {r["u"].lower() for r in rows if r["u"]}
+
     async def delete_documents_like(self, source_uri_prefix: str) -> int:
         pool = await self.db.pool()
         async with pool.acquire() as con:
@@ -306,25 +331,46 @@ class Repository:
 
     # ---- embedding maintenance ----
     async def embedding_stats(self) -> list[dict]:
-        return await self._fetch("SELECT coalesce(embedding_model, '(none)') AS model, count(*) AS chunks FROM knowledge_chunks GROUP BY 1 ORDER BY 2 DESC")
+        out = []
+        for dim, (vcol, mcol) in ((384, LEGACY_COLUMNS), *VEC_COLUMNS.items()):
+            out += [{**r, "column": vcol} for r in await self._fetch(
+                f"SELECT coalesce({mcol}, '(none)') AS model, count(*) AS chunks FROM knowledge_chunks WHERE {vcol} IS NOT NULL OR {mcol} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]
+        return out
 
     async def vector_dim(self) -> int:
-        """The width of the embedding column as the database sees it."""
+        """The width of the ORIGINAL embedding column as the database sees it."""
         return await self._val("SELECT atttypmod FROM pg_attribute WHERE attrelid = 'knowledge_chunks'::regclass AND attname = 'embedding'")
 
-    async def pending_chunks(self, model_id: str, limit: int) -> list[dict]:
+    async def pending_chunks(self, model_id: str, limit: int, dim: int = 384) -> list[dict]:
+        vcol, mcol = vec_columns(dim)
         return await self._fetch(
-            "SELECT c.id, coalesce(c.heading, '') AS heading, c.content FROM knowledge_chunks c "
-            "WHERE c.embedding_model IS DISTINCT FROM $1 OR c.embedding IS NULL ORDER BY c.id LIMIT $2", model_id, limit)
+            f"SELECT c.id, coalesce(c.heading, '') AS heading, c.content FROM knowledge_chunks c "
+            f"WHERE c.{mcol} IS DISTINCT FROM $1 OR c.{vcol} IS NULL ORDER BY c.id LIMIT $2", model_id, limit)
 
-    async def count_pending(self, model_id: str) -> int:
-        return await self._val("SELECT count(*) FROM knowledge_chunks WHERE embedding_model IS DISTINCT FROM $1 OR embedding IS NULL", model_id)
+    async def count_pending(self, model_id: str, dim: int = 384) -> int:
+        vcol, mcol = vec_columns(dim)
+        return await self._val(f"SELECT count(*) FROM knowledge_chunks WHERE {mcol} IS DISTINCT FROM $1 OR {vcol} IS NULL", model_id)
+
+    async def count_chunks(self) -> int:
+        return await self._val("SELECT count(*) FROM knowledge_chunks")
 
     async def set_embeddings(self, rows: list[tuple[int, list[float]]], model_id: str) -> None:
+        """One transaction per batch: an interrupted run keeps everything already written, and `pending_chunks` resumes from there."""
+        if not rows:
+            return
+        vcol, mcol = vec_columns(len(rows[0][1]))
         pool = await self.db.pool()
         async with pool.acquire() as con:
-            await con.executemany("UPDATE knowledge_chunks SET embedding = $2::vector, embedding_model = $3 WHERE id = $1",
+            await con.executemany(f"UPDATE knowledge_chunks SET {vcol} = $2::vector, {mcol} = $3 WHERE id = $1",
                                   [(i, vec_literal(v), model_id) for i, v in rows])
+
+    async def clear_embeddings(self, dim: int) -> int:
+        """Drop the vectors of one column (the old index, after the new one is validated). Chunks, text and metadata are untouched."""
+        vcol, mcol = vec_columns(dim)
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            res = await con.execute(f"UPDATE knowledge_chunks SET {vcol} = NULL, {mcol} = NULL WHERE {vcol} IS NOT NULL OR {mcol} IS NOT NULL")
+        return int(res.split()[-1])
 
     async def change_vector_dim(self, dim: int) -> None:
         """Re-shape the embedding column. All vectors are cleared (they cannot be converted); chunk ids, text and

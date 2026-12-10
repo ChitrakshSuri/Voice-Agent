@@ -1,6 +1,7 @@
 """GitHub integration: discover a user's PUBLIC repositories, fetch README + documentation, sync incrementally.
 Everything imported is PRIVATE and UNVERIFIED until the owner approves it. The token (optional) only raises the rate limit."""
 import base64
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -9,13 +10,16 @@ from datetime import datetime
 import httpx2 as httpx
 
 from app.knowledge.embeddings import Embedder
+from app.knowledge.extract import decode_text
 from app.knowledge.ingest import IngestError, ingest_document
+from app.knowledge.inventory import classify, is_template_only, structure_from_tree
 from app.knowledge.repository import Repository
 from app.utils.logging import get_logger
 
 log = get_logger("knowledge.github")
 DOC_PATHS = re.compile(r"^(ARCHITECTURE|DESIGN)\.md$|^docs/[^/]+\.md$", re.I)
 MAX_DOCS = 5
+README_NAMES = ("README.md", "readme.md", "Readme.md", "README.MD", "README.rst", "README.txt", "README")
 
 
 class RateLimited(Exception):
@@ -32,19 +36,53 @@ class RepoUnavailable(Exception):
 
 class GitHubClient:
     def __init__(self, token: str = "", base_url: str = "https://api.github.com", timeout_s: float = 15.0,
-                 transport: httpx.AsyncBaseTransport | None = None, reserve: int = 2, retries: int = 2) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, reserve: int = 2, retries: int = 2,
+                 raw_url: str = "", raw_transport: httpx.AsyncBaseTransport | None = None) -> None:
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "knowledge-sync"}
         if token:
             headers["Authorization"] = f"Bearer {token}"  # never logged, never returned by any API
         self._client = httpx.AsyncClient(base_url=base_url.rstrip("/"), headers=headers, timeout=timeout_s, transport=transport)
+        # raw.githubusercontent.com serves file contents of PUBLIC repositories and does not spend the REST API quota (60/h
+        # unauthenticated). With raw_url set, README and docs are read from there and the API is only used to list
+        # repositories and trees: about one API request per repository instead of five. The token is never sent to it.
+        self._raw = (httpx.AsyncClient(base_url=raw_url.rstrip("/"), headers={"User-Agent": "knowledge-sync"}, timeout=timeout_s,
+                                       transport=raw_transport) if raw_url else None)
         self.authenticated = bool(token)
         self.remaining: int | None = None
         self.reset_at: float | None = None
         self.requests = 0
+        self.raw_requests = 0
         self.reserve, self.retries = reserve, retries
+
+    @property
+    def uses_raw(self) -> bool:
+        return self._raw is not None
 
     async def aclose(self) -> None:
         await self._client.aclose()
+        if self._raw is not None:
+            await self._raw.aclose()
+
+    async def _raw_get(self, full_name: str, ref: str, path: str) -> str | None:
+        for attempt in range(self.retries + 1):
+            try:
+                r = await self._raw.get(f"/{full_name}/{ref}/{path}")
+            except (httpx.TransportError, httpx.TimeoutException):
+                if attempt == self.retries:
+                    raise
+                await _sleep(0.5 * 2 ** attempt)
+                continue
+            self.raw_requests += 1
+            if r.status_code == 404:
+                return None
+            if r.status_code == 429:
+                raise RateLimited(time.time() + float(r.headers.get("retry-after", 60)), "raw.githubusercontent.com rate limit")
+            if r.status_code >= 500 and attempt < self.retries:
+                await _sleep(0.5 * 2 ** attempt)
+                continue
+            r.raise_for_status()
+            return decode_text(r.content)
+        return None
 
     async def _get(self, path: str, params: dict | None = None, accept: str | None = None) -> httpx.Response:
         if self.remaining is not None and self.remaining <= self.reserve:
@@ -91,8 +129,14 @@ class GitHubClient:
         r.raise_for_status()
         return r.text.strip()
 
-    async def readme(self, full_name: str) -> tuple[str, str, str] | None:
+    async def readme(self, full_name: str, ref: str | None = None) -> tuple[str, str, str] | None:
         """(sha, filename, text) or None when the repository has no README."""
+        if self._raw is not None and ref:
+            for name in README_NAMES:
+                text = await self._raw_get(full_name, ref, name)
+                if text is not None:
+                    return "", name, text
+            return None
         r = await self._get(f"/repos/{full_name}/readme")
         if r.status_code == 404:
             return None
@@ -100,17 +144,28 @@ class GitHubClient:
             raise RepoUnavailable(r.status_code)
         r.raise_for_status()
         j = r.json()
-        return j["sha"], j["name"], base64.b64decode(j["content"]).decode("utf-8", errors="replace")
+        return j["sha"], j["name"], decode_text(base64.b64decode(j["content"]))
 
-    async def doc_paths(self, full_name: str, branch: str) -> list[str]:
+    async def tree(self, full_name: str, branch: str) -> tuple[list[dict], bool]:
+        """(entries, truncated): the whole repository tree in ONE request. Paths and sizes only, never file contents."""
         r = await self._get(f"/repos/{full_name}/git/trees/{branch}", {"recursive": "1"})
         if r.status_code in (404, 409):
-            return []
+            return [], False
         r.raise_for_status()
-        paths = [t["path"] for t in r.json().get("tree", []) if t.get("type") == "blob" and DOC_PATHS.match(t["path"]) and t.get("size", 0) <= 200_000]
+        j = r.json()
+        return j.get("tree", []), bool(j.get("truncated"))
+
+    @staticmethod
+    def doc_paths_in(tree: list[dict]) -> list[str]:
+        paths = [t["path"] for t in tree if t.get("type") == "blob" and DOC_PATHS.match(t["path"]) and t.get("size", 0) <= 200_000]
         return sorted(paths)[:MAX_DOCS]
 
+    async def doc_paths(self, full_name: str, branch: str) -> list[str]:
+        return self.doc_paths_in((await self.tree(full_name, branch))[0])
+
     async def file_text(self, full_name: str, path: str, ref: str) -> str | None:
+        if self._raw is not None:
+            return await self._raw_get(full_name, ref, path)
         r = await self._get(f"/repos/{full_name}/contents/{path}", {"ref": ref}, accept="application/vnd.github.raw+json")
         if r.status_code == 404:
             return None
@@ -146,6 +201,8 @@ class SyncReport:
     discovered: int = 0
     excluded: list[str] = field(default_factory=list)
     skipped_forks: list[str] = field(default_factory=list)
+    skipped_duplicates: list[str] = field(default_factory=list)  # paths registered as aliases of an already-indexed canonical document
+    skipped_templates: list[str] = field(default_factory=list)  # template-only READMEs, not indexed
     synced: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
@@ -178,6 +235,7 @@ async def sync_github(repo: Repository, embedder: Embedder, client: GitHubClient
         rep.requests = client.requests
         return rep
     rep.discovered = len(repos)
+    employers = [e["company"] for e in await repo.experience(public_only=False)]  # evidence only: a mention flags a repo for review, never proves ownership
     todo: list[dict] = []
     for r in repos:
         row = repo_row(r)
@@ -189,6 +247,9 @@ async def sync_github(repo: Repository, embedder: Embedder, client: GitHubClient
             rep.excluded.append(r["name"])
         elif row["is_fork"] and not include_forks:
             rep.skipped_forks.append(r["name"])
+            if not (existing and existing.get("category_source") == "manual"):
+                await repo.github_update(row["full_name"], category="fork", category_source="auto",
+                                         category_reason="forked from another repository; not described as his own work")
         elif only is None or only.lower() in (r["name"].lower(), row["full_name"].lower()):
             todo.append((r, row, existing))
     for i, (r, row, existing) in enumerate(todo):
@@ -198,14 +259,19 @@ async def sync_github(repo: Repository, embedder: Embedder, client: GitHubClient
                 rep.unchanged.append(r["name"])
                 continue
             branch = row["default_branch"] or "main"
-            sha = await client.head_sha(full, branch)
-            readme = await client.readme(full)
+            via_raw = client.uses_raw
+            sha = None if via_raw else await client.head_sha(full, branch)  # raw reads need no commit id; pushed_at is the change marker
+            readme = await client.readme(full, sha or branch)
             docs: dict[str, str] = {}
-            if fetch_docs and sha:
-                for path in await client.doc_paths(full, branch):
-                    text = await client.file_text(full, path, sha)
-                    if text:
-                        docs[path] = text
+            tree, truncated = ([], False)
+            if via_raw or sha:
+                tree, truncated = await client.tree(full, branch)  # one request: documentation paths AND the structure summary
+                if fetch_docs:
+                    for path in client.doc_paths_in(tree):
+                        text = await client.file_text(full, path, sha or branch)
+                        if text:
+                            docs[path] = text
+            structure = structure_from_tree(tree, truncated)
             current = await repo.github_repo(full)  # review state to inherit: an approved repo's new documents are approved too
             project = await link_project(repo, r)
             sources = {}
@@ -213,6 +279,14 @@ async def sync_github(repo: Repository, embedder: Embedder, client: GitHubClient
                 sources[f"github:{full}/README.md"] = (f"{r['name']} README", readme[2])
             for path, text in docs.items():
                 sources[f"github:{full}/{path}"] = (f"{r['name']}: {path}", text)
+            aliases = await repo.alias_uris()
+            for uri in list(sources):
+                if uri.lower() in aliases:  # already indexed from another source (canonical record carries this URI in metadata.also_at)
+                    rep.skipped_duplicates.append(uri)
+                    del sources[uri]
+                elif is_template_only(sources[uri][1]):  # framework boilerplate says nothing about the project
+                    rep.skipped_templates.append(uri)
+                    del sources[uri]
             for uri, (title, text) in sources.items():
                 try:
                     res = await ingest_document(repo, embedder, data=text.encode(), filename=uri.rsplit("/", 1)[-1], source_uri=uri,
@@ -227,8 +301,12 @@ async def sync_github(repo: Repository, embedder: Embedder, client: GitHubClient
             for d in stale:  # a README that was deleted upstream must not linger
                 if d["source_uri"] not in sources:
                     await repo.delete_documents_like(d["source_uri"])
-            await repo.github_update(full, head_sha=sha, project_slug=project, sync_status="synced", sync_error=None,
-                                     last_synced_at=datetime.now().astimezone())
+            inventory = {"structure": json.dumps(structure), "readme_chars": len(readme[2]) if readme else 0, "doc_count": len(docs)}
+            if not (current and current.get("category_source") == "manual"):  # the owner's own classification is never overwritten
+                cat, why = classify({**row, "readme": readme[2] if readme else ""}, inventory["readme_chars"], structure, len(docs), employers, linked_project=project)
+                inventory.update(category=cat, category_reason=why, category_source="auto")
+            await repo.github_update(full, head_sha=sha or (current or {}).get("head_sha"), project_slug=project, sync_status="synced", sync_error=None,
+                                     last_synced_at=datetime.now().astimezone(), **inventory)
             rep.synced.append(r["name"])
         except RateLimited as e:
             rep.rate_limited_until = e.reset_at

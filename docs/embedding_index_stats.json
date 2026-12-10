@@ -1,0 +1,17 @@
+{
+ "re_embedded": 525,
+ "dimension_changed": false,
+ "remaining": 0,
+ "elapsed_s": 6.78,
+ "service": {
+  "requests": 17,
+  "retries": 0,
+  "failures": 0,
+  "texts": 525,
+  "elapsed_s": 6.78,
+  "texts_per_second": 77.4,
+  "request_ms_avg": 714.6,
+  "request_ms_p95": 1341.4,
+  "request_ms_max": 1532.3
+ }
+}

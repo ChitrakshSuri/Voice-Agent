@@ -1,0 +1,698 @@
+{
+  "generated_at": "2026-12-10T18:48:28+00:00",
+  "totals": {
+    "public_repositories": 52,
+    "synced": 51,
+    "pending": 1,
+    "unavailable_or_error": 0,
+    "excluded": 0,
+    "repositories_with_indexed_documents": 29,
+    "forks": 1,
+    "by_category": {
+      "major_personal_project": 17,
+      "learning": 6,
+      "fork": 1,
+      "archived_or_inactive": 9,
+      "incomplete": 13,
+      "unknown": 6
+    }
+  },
+  "portfolio_projects_identified": [
+    "ChitrakshSuri/Voice-Agent",
+    "ChitrakshSuri/portfolio",
+    "ChitrakshSuri/AI-Avatar-Agent-with-LiveKit-Tavus-Working",
+    "ChitrakshSuri/AutoPresence",
+    "ChitrakshSuri/meetmind",
+    "ChitrakshSuri/My-GPT",
+    "ChitrakshSuri/agentic-blog-writer",
+    "ChitrakshSuri/final-year-project-mental-health",
+    "ChitrakshSuri/production-ai-support-agent",
+    "ChitrakshSuri/ai-medical-chatbot-with-vision-voice",
+    "ChitrakshSuri/ai-medical-chatbot",
+    "ChitrakshSuri/my-portfolio-2025",
+    "ChitrakshSuri/RAG-With-Multiple-Data-Source-Using-Langchain",
+    "ChitrakshSuri/n8n-creator-voice-model",
+    "ChitrakshSuri/Airline-Demand-Tracker",
+    "ChitrakshSuri/pathfinding-visualizer-ts",
+    "ChitrakshSuri/Realtime-Device-Tracker"
+  ],
+  "experiments": [],
+  "learning": [
+    "ChitrakshSuri/learning-django",
+    "ChitrakshSuri/chitraksh-is-learning-langchain",
+    "ChitrakshSuri/chitraksh-is-learning-langgraph-and-mcp",
+    "ChitrakshSuri/ecowiser-notes-project",
+    "ChitrakshSuri/YES-Internship-Work",
+    "ChitrakshSuri/DSA"
+  ],
+  "forks": [
+    "ChitrakshSuri/Gesture-Recognition-Using-Sign-Language."
+  ],
+  "existing_project_records": [
+    {
+      "slug": "autopresence",
+      "name": "Autopresence",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/AutoPresence"
+      ]
+    },
+    {
+      "slug": "portfolio",
+      "name": "Portfolio",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/portfolio"
+      ]
+    },
+    {
+      "slug": "agentic-blog-writer",
+      "name": "Agentic Blog Writer",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/agentic-blog-writer"
+      ]
+    },
+    {
+      "slug": "production-ai-support-agent",
+      "name": "Production Ai Support Agent",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/production-ai-support-agent"
+      ]
+    },
+    {
+      "slug": "ai-medical-chatbot-with-vision-voice",
+      "name": "Ai Medical Chatbot With Vision Voice",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/ai-medical-chatbot-with-vision-voice",
+        "ChitrakshSuri/ai-medical-chatbot"
+      ]
+    },
+    {
+      "slug": "final-year-project-mental-health",
+      "name": "Final Year Project Mental Health",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/final-year-project-mental-health"
+      ]
+    },
+    {
+      "slug": "rag-with-multiple-data-source-using-langchain",
+      "name": "RAG With Multiple Data Source Using Langchain",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/RAG-With-Multiple-Data-Source-Using-Langchain"
+      ]
+    },
+    {
+      "slug": "n8n-creator-voice-model",
+      "name": "N8n Creator Voice Model",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/n8n-creator-voice-model"
+      ]
+    },
+    {
+      "slug": "airline-demand-tracker",
+      "name": "Airline Demand Tracker",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/Airline-Demand-Tracker"
+      ]
+    },
+    {
+      "slug": "ai-avatar-agent-with-livekit-tavus-working",
+      "name": "AI Avatar Agent With Livekit Tavus Working",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/AI-Avatar-Agent-with-LiveKit-Tavus-Working"
+      ]
+    },
+    {
+      "slug": "pathfinding-visualizer-ts",
+      "name": "Pathfinding Visualizer Ts",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/pathfinding-visualizer-ts"
+      ]
+    },
+    {
+      "slug": "my-portfolio-2025",
+      "name": "My Portfolio 2025",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/my-portfolio-2025"
+      ]
+    },
+    {
+      "slug": "realtime-device-tracker",
+      "name": "Realtime Device Tracker",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/Realtime-Device-Tracker"
+      ]
+    },
+    {
+      "slug": "agentiq",
+      "name": "AgentIQ",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": []
+    },
+    {
+      "slug": "gpt-anatomy",
+      "name": "GPT Anatomy",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/My-GPT"
+      ]
+    },
+    {
+      "slug": "meetmind",
+      "name": "MeetMind",
+      "visibility": "private",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/meetmind"
+      ]
+    },
+    {
+      "slug": "voice-agent",
+      "name": "Voice Agent",
+      "visibility": "public",
+      "verification": "unverified",
+      "repos": [
+        "ChitrakshSuri/Voice-Agent"
+      ]
+    }
+  ],
+  "related_repositories": [
+    [
+      "ChitrakshSuri/ai-medical-chatbot-with-vision-voice",
+      "ChitrakshSuri/ai-medical-chatbot"
+    ],
+    [
+      "ChitrakshSuri/projects-fcc",
+      "ChitrakshSuri/PROJECTS"
+    ]
+  ],
+  "missing_documentation": [
+    "ChitrakshSuri/i-can-code",
+    "ChitrakshSuri/todo-fastapi",
+    "ChitrakshSuri/book-store",
+    "ChitrakshSuri/master-scraper",
+    "ChitrakshSuri/abes-backend",
+    "ChitrakshSuri/demo-repo-FSD",
+    "ChitrakshSuri/DSA",
+    "ChitrakshSuri/SnakeGameUsingCpp",
+    "ChitrakshSuri/AtVenue",
+    "ChitrakshSuri/Passenger-Counter",
+    "ChitrakshSuri/PROJECTS"
+  ],
+  "needs_manual_review": [
+    {
+      "repo": "ChitrakshSuri/portfolio",
+      "why": [
+        "mentions an employer; ownership must be confirmed by you"
+      ]
+    },
+    {
+      "repo": "ChitrakshSuri/qwen-indian-automotive-finetuning",
+      "why": [
+        "could not be classified from the evidence"
+      ]
+    },
+    {
+      "repo": "ChitrakshSuri/ChitrakshSuri",
+      "why": [
+        "mentions an employer; ownership must be confirmed by you"
+      ]
+    },
+    {
+      "repo": "ChitrakshSuri/i-can-code",
+      "why": [
+        "could not be classified from the evidence"
+      ]
+    },
+    {
+      "repo": "ChitrakshSuri/langchain-fcc",
+      "why": [
+        "could not be classified from the evidence"
+      ]
+    },
+    {
+      "repo": "ChitrakshSuri/n8n-workflows",
+      "why": [
+        "could not be classified from the evidence"
+      ]
+    },
+    {
+      "repo": "ChitrakshSuri/AI-Avatar-Agent-with-Pipecat-Tavus",
+      "why": [
+        "could not be classified from the evidence"
+      ]
+    }
+  ],
+  "projects_not_found_on_github": [
+    {
+      "slug": "agentiq",
+      "name": "AgentIQ",
+      "source": "resume: Chitraksh Suri Resume.pdf",
+      "repo_url": null
+    }
+  ],
+  "mapping": [
+    {
+      "repo": "ChitrakshSuri/Voice-Agent",
+      "category": "major_personal_project",
+      "project": "voice-agent",
+      "project_visibility": "public",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/portfolio",
+      "category": "major_personal_project",
+      "project": "portfolio",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/qwen-indian-automotive-finetuning",
+      "category": "unknown",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/AI-Avatar-Agent-with-LiveKit-Tavus-Working",
+      "category": "major_personal_project",
+      "project": "ai-avatar-agent-with-livekit-tavus-working",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/AutoPresence",
+      "category": "major_personal_project",
+      "project": "autopresence",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/meetmind",
+      "category": "major_personal_project",
+      "project": "meetmind",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/My-GPT",
+      "category": "major_personal_project",
+      "project": "gpt-anatomy",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/ChitrakshSuri",
+      "category": "unknown",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/agentic-blog-writer",
+      "category": "major_personal_project",
+      "project": "agentic-blog-writer",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/i-can-code",
+      "category": "unknown",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/langgraph-chatbot",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/final-year-project-mental-health",
+      "category": "major_personal_project",
+      "project": "final-year-project-mental-health",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/expense-tracker-mcp",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/todo-fastapi",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/book-store",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/production-ai-support-agent",
+      "category": "major_personal_project",
+      "project": "production-ai-support-agent",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/langchain-fcc",
+      "category": "unknown",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/ai-medical-chatbot-with-vision-voice",
+      "category": "major_personal_project",
+      "project": "ai-medical-chatbot-with-vision-voice",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/ai-medical-chatbot",
+      "category": "major_personal_project",
+      "project": "ai-medical-chatbot-with-vision-voice",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/ml-work",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/learning-django",
+      "category": "learning",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/langchain-projects",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/master-scraper",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/chitraksh-is-learning-langchain",
+      "category": "learning",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/my-portfolio-2025",
+      "category": "major_personal_project",
+      "project": "my-portfolio-2025",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/RAG-With-Multiple-Data-Source-Using-Langchain",
+      "category": "major_personal_project",
+      "project": "rag-with-multiple-data-source-using-langchain",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/n8n-creator-voice-model",
+      "category": "major_personal_project",
+      "project": "n8n-creator-voice-model",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/chitraksh-is-learning-langgraph-and-mcp",
+      "category": "learning",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/Airline-Demand-Tracker",
+      "category": "major_personal_project",
+      "project": "airline-demand-tracker",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/n8n-workflows",
+      "category": "unknown",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/AI-Avatar-Agent-with-Pipecat-Tavus",
+      "category": "unknown",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/pathfinding-visualizer-ts",
+      "category": "major_personal_project",
+      "project": "pathfinding-visualizer-ts",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/Gesture-Recognition-Using-Sign-Language.",
+      "category": "fork",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/abes-backend",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/twitter-ai-agent",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/projects-fcc",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/chat-app",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/lorem-yes",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/demo-repo-FSD",
+      "category": "incomplete",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/ecowiser-notes-project",
+      "category": "learning",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/ecowiser-project",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/YES-Internship-Work",
+      "category": "learning",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/FSD",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/Realtime-Device-Tracker",
+      "category": "major_personal_project",
+      "project": "realtime-device-tracker",
+      "project_visibility": "private",
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/Customer-Management-System-Using-React.js",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": true,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/DSA",
+      "category": "learning",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/SnakeGameUsingCpp",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/EchoLoom",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/AtVenue",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/Passenger-Counter",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/PROJECTS",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    },
+    {
+      "repo": "ChitrakshSuri/SIHprog",
+      "category": "archived_or_inactive",
+      "project": null,
+      "project_visibility": null,
+      "documents_indexed": false,
+      "review": "private/unverified"
+    }
+  ]
+}

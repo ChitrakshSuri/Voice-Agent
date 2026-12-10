@@ -1,6 +1,9 @@
 from app.config import Settings
 from app.knowledge.db import Database
-from app.knowledge.embeddings import make_embedder
+from app.knowledge.embeddings import EmbeddingConfigError, UnavailableEmbedder, make_embedder
+from app.utils.logging import get_logger
+
+log = get_logger("knowledge")
 from app.knowledge.repository import Repository
 from app.knowledge.service import KnowledgeService
 
@@ -10,5 +13,10 @@ def build_knowledge(settings: Settings) -> tuple[KnowledgeService, Database] | N
     if not (settings.knowledge_enabled and settings.database_url):
         return None
     db = Database(settings.database_url, schema=settings.knowledge_db_schema or None)
-    service = KnowledgeService(Repository(db), make_embedder(settings), top_k=settings.knowledge_top_k)
+    try:
+        embedder = make_embedder(settings)
+    except EmbeddingConfigError as e:  # keep the assistant up with full-text search; vector search stays off until this is fixed (never a silent local fallback)
+        log.error("embedding_provider_not_configured", extra={"reason": str(e)})
+        embedder = UnavailableEmbedder(settings.embedding_dim, str(e))
+    service = KnowledgeService(Repository(db), embedder, top_k=settings.knowledge_top_k)
     return service, db

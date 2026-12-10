@@ -1,0 +1,70 @@
+{
+ "kind": "REAL embedding models on the real knowledge base (dense retrieval only)",
+ "chunks": 455,
+ "results": {
+  "bge-small-en-v1.5": {
+   "dim": 384,
+   "chunks_per_second": 5.5,
+   "index_seconds": 83.2,
+   "query_ms_median": 16.0,
+   "query_ms_p95": 25.4,
+   "hit@1": "12/18",
+   "hit@3": "14/18",
+   "hit@5": "14/18",
+   "mrr": 0.731,
+   "misses_top50": [],
+   "ranks": [
+    16,
+    1,
+    1,
+    1,
+    1,
+    38,
+    1,
+    44,
+    1,
+    1,
+    1,
+    2,
+    1,
+    1,
+    26,
+    1,
+    1,
+    2
+   ]
+  },
+  "bge-m3": {
+   "dim": 1024,
+   "chunks_per_second": 0.7,
+   "index_seconds": 684.8,
+   "query_ms_median": 94.6,
+   "query_ms_p95": 201.6,
+   "hit@1": "11/18",
+   "hit@3": "16/18",
+   "hit@5": "16/18",
+   "mrr": 0.74,
+   "misses_top50": [],
+   "ranks": [
+    3,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    30,
+    1,
+    1,
+    1,
+    2,
+    1,
+    2,
+    8,
+    3,
+    1,
+    2
+   ]
+  }
+ }
+}

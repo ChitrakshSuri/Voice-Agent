@@ -40,3 +40,12 @@ def _no_knowledge_database_unless_asked(monkeypatch):
 def _hash_embeddings_in_tests(monkeypatch):
     """Offline tests use the deterministic hash embedder (the real local model is tested explicitly)."""
     monkeypatch.setenv("EMBEDDING_PROVIDER", "hash")
+
+
+@pytest.fixture(autouse=True)
+def _no_hosted_embedding_credentials_in_tests(monkeypatch):
+    """The container's real hosted-embedding credentials/settings must never leak into offline tests (they would reach real services, or hide
+    missing-configuration behaviour). Hosted-provider tests pass their own settings and a mocked transport."""
+    for name in ("HF_TOKEN", "HF_EMBEDDING_MODEL", "HF_EMBEDDING_ENDPOINT_URL", "HF_EMBEDDING_PROVIDER", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+                 "CLOUDFLARE_EMBEDDING_MODEL", "EMBEDDING_DIM"):
+        monkeypatch.delenv(name, raising=False)

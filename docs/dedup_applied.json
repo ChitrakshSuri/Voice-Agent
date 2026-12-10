@@ -1,0 +1,103 @@
+{
+  "before": {
+    "docs": 42,
+    "chunks": 525,
+    "v384": 525,
+    "v1024": 525,
+    "public_docs": 3,
+    "projects": 17
+  },
+  "after": {
+    "docs": 33,
+    "chunks": 400,
+    "v384": 400,
+    "v1024": 400,
+    "public_docs": 3,
+    "projects": 17
+  },
+  "deleted_documents": [
+    {
+      "id": 15,
+      "source_uri": "github:ChitrakshSuri/Voice-Agent/README.md",
+      "source": "github:ChitrakshSuri/Voice-Agent",
+      "content_hash": "569fa34ca218f7f7fc272966db5e971bc62c11655adc53053d1ac0edaff1aab6",
+      "visibility": "private",
+      "chunks": 52
+    },
+    {
+      "id": 16,
+      "source_uri": "github:ChitrakshSuri/Voice-Agent/docs/phase10_1_findings.md",
+      "source": "github:ChitrakshSuri/Voice-Agent",
+      "content_hash": "f6d08dfe07382e6e45c76ecedab1f24780b6b6c23cd237b0265980b1b09405b3",
+      "visibility": "private",
+      "chunks": 13
+    },
+    {
+      "id": 17,
+      "source_uri": "github:ChitrakshSuri/Voice-Agent/docs/phase10_audit.md",
+      "source": "github:ChitrakshSuri/Voice-Agent",
+      "content_hash": "a564e5aa49e0cfccf873186baec8463a23497b6cfaa40c2e62c05dcd303f953f",
+      "visibility": "private",
+      "chunks": 10
+    },
+    {
+      "id": 51,
+      "source_uri": "github:ChitrakshSuri/ecowiser-notes-project/README.md",
+      "source": "github:ChitrakshSuri/ecowiser-notes-project",
+      "content_hash": "4f3d3cace99ba0567b5a01fe20900afcd4f1953e41588761d041eaeb7b43252e",
+      "visibility": "private",
+      "chunks": 13
+    },
+    {
+      "id": 52,
+      "source_uri": "github:ChitrakshSuri/ecowiser-project/README.md",
+      "source": "github:ChitrakshSuri/ecowiser-project",
+      "content_hash": "0e2f2d1b8783038ef78f6883118334e9a71bb9f7253e093b038eb493a1897501",
+      "visibility": "private",
+      "chunks": 13
+    },
+    {
+      "id": 53,
+      "source_uri": "github:ChitrakshSuri/YES-Internship-Work/README.md",
+      "source": "github:ChitrakshSuri/YES-Internship-Work",
+      "content_hash": "e92420b8d89ba6a44fd749a5cea17e3b51e580c9736b7532c5de213d23d156cf",
+      "visibility": "private",
+      "chunks": 6
+    },
+    {
+      "id": 56,
+      "source_uri": "github:ChitrakshSuri/Customer-Management-System-Using-React.js/README.md",
+      "source": "github:ChitrakshSuri/Customer-Management-System-Using-React.js",
+      "content_hash": "44039c40b158b37bfc9d2dec6ee8f7d8582c14da6b0f93cc305babcd1b1ab2a9",
+      "visibility": "private",
+      "chunks": 13
+    },
+    {
+      "id": 60,
+      "source_uri": "github:ChitrakshSuri/my-portfolio-2025/README.md",
+      "source": "github:ChitrakshSuri/my-portfolio-2025",
+      "content_hash": "1b90033ad384466840396e99c0d951af5928ea3a0239a879a21f6cfcbe449d79",
+      "visibility": "private",
+      "chunks": 2
+    },
+    {
+      "id": 66,
+      "source_uri": "github:ChitrakshSuri/pathfinding-visualizer-ts/README.md",
+      "source": "github:ChitrakshSuri/pathfinding-visualizer-ts",
+      "content_hash": "959390a598c7e10e83b191e6a9185f6b4cc74e38c827b7056aa5055d227b6c0e",
+      "visibility": "private",
+      "chunks": 3
+    }
+  ],
+  "canonical_documents": [
+    1,
+    3,
+    4
+  ],
+  "vectors_removed": {
+    "v384": 125,
+    "v1024": 125
+  },
+  "kept_vectors_checksum_unchanged": true,
+  "kept_chunks": 400
+}

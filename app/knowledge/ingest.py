@@ -29,7 +29,7 @@ async def ingest_document(repo: Repository, embedder: Embedder, *, data: bytes, 
     kind = kind or meta.get("kind") or ("resume" if filename.lower().endswith(".pdf") else "document")
     explicit_vis = visibility or meta.get("visibility")
     explicit_ver = verification or meta.get("verification") or meta.get("verification_status")
-    existing = await repo.document_state(source_uri)
+    existing = await repo.document_state(source_uri, embedder.dim)
     # Review state: explicit wins; otherwise an existing document keeps its state; a brand-new one is PRIVATE + UNVERIFIED.
     visibility = (explicit_vis or (existing or {}).get("visibility") or "private").lower()
     verification = (explicit_ver or (existing or {}).get("verification_status") or "unverified").lower()

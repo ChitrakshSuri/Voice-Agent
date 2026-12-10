@@ -1,0 +1,51 @@
+{
+  "documents": 33,
+  "chunks": 400,
+  "exact_duplicate_groups": 1,
+  "chunks_in_exact_groups": 2,
+  "surplus_exact_copies": 1,
+  "mirrors": [],
+  "templates": [],
+  "shared_snippets": [
+    {
+      "chunks": [
+        624,
+        688
+      ],
+      "documents": [
+        "github:ChitrakshSuri/ai-medical-chatbot/README.md",
+        "github:ChitrakshSuri/n8n-creator-voice-model/README.md"
+      ]
+    }
+  ],
+  "near_duplicates": [
+    {
+      "chunks": [
+        502,
+        672
+      ],
+      "similarity": 0.95,
+      "documents": [
+        "github:ChitrakshSuri/ai-medical-chatbot-with-vision-voice/README.md",
+        "github:ChitrakshSuri/RAG-With-Multiple-Data-Source-Using-Langchain/README.md"
+      ]
+    },
+    {
+      "chunks": [
+        623,
+        687
+      ],
+      "similarity": 0.979,
+      "documents": [
+        "github:ChitrakshSuri/ai-medical-chatbot/README.md",
+        "github:ChitrakshSuri/n8n-creator-voice-model/README.md"
+      ]
+    }
+  ],
+  "proposal": {
+    "delete_documents": [],
+    "chunks_removed": 0,
+    "chunks_remaining": 400,
+    "note": "deleting a document cascades to its chunks, so those chunks' BGE-small (384) and BGE-M3 (1024) vectors are removed with them"
+  }
+}

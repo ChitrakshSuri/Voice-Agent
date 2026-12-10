@@ -20,13 +20,19 @@ pytestmark = [needs_db, pytest.mark.skipif(os.environ.get("RUN_LIVE_TESTS") != "
                                            reason="live test skipped: set RUN_LIVE_TESTS=1 and ANTHROPIC_API_KEY")]
 
 
-def test_live_ask_in_all_three_modes_uses_tools_and_the_configured_model(tmp_path):
+@pytest.fixture(params=["custom", "langgraph"])
+def impl(request):
+    return request.param
+
+
+def test_live_ask_in_all_three_modes_uses_tools_and_the_configured_model(tmp_path, impl):
     kb = KB()
     asyncio.run(kb.seed(tmp_path))
     s = Settings(_env_file=None, database_url=DB_URL, knowledge_db_schema=kb.schema, stt_enabled=False, vad_enabled=False, tts_enabled=False,
-                 anthropic_api_key=KEY)
+                 anthropic_api_key=KEY, agent_impl=impl)
     try:
         with TestClient(create_app(s)) as c:
+            assert type(c.app.state.agent).__name__ == ("LangGraphAgent" if impl == "langgraph" else "AgentRuntime")
             for mode, model in (("quick", ST.llm_model), ("balanced", ST.agent_model_balanced), ("deep", ST.agent_model_deep)):
                 r = c.post("/api/knowledge/ask", json={"question": "How many years of experience does he have, and which projects use MCP?", "thinking_mode": mode})
                 assert r.status_code == 200, r.text
@@ -38,7 +44,7 @@ def test_live_ask_in_all_three_modes_uses_tools_and_the_configured_model(tmp_pat
         asyncio.run(kb.drop())
 
 
-def test_live_voice_turn_streams_a_grounded_spoken_answer_through_the_real_agent(tmp_path):
+def test_live_voice_turn_streams_a_grounded_spoken_answer_through_the_real_agent(tmp_path, impl):
     kb = KB()
     asyncio.run(kb.seed(tmp_path))
     FakeSTT.instances.clear()
@@ -50,7 +56,7 @@ def test_live_voice_turn_streams_a_grounded_spoken_answer_through_the_real_agent
         self._q.put_nowait(STTEvent("final", "Which of his projects use MCP?", speech_final=True, from_finalize=True))
     FakeSTT.finalize = finalize
     tts = []
-    s = Settings(_env_file=None, database_url=DB_URL, knowledge_db_schema=kb.schema, ws_idle_timeout_s=20, anthropic_api_key=KEY)
+    s = Settings(_env_file=None, database_url=DB_URL, knowledge_db_schema=kb.schema, ws_idle_timeout_s=20, anthropic_api_key=KEY, agent_impl=impl)
     try:
         with TestClient(create_app(s, vad_model=FakeModel(), stt_factory=lambda: FakeSTT(), tts_factory=lambda: tts.append(FakeTTS(chunk_ms=100)) or tts[-1])) as c:
             with c.websocket_connect("/ws") as ws:

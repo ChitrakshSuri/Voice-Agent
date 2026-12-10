@@ -65,8 +65,8 @@ Linked to a structured project when the repo URL or name matches. Excluded repos
 
 ## Embeddings
 
-Default: **BAAI bge-small-en-v1.5, int8 ONNX, 384 dimensions**, run locally (downloaded and checksum-pinned at image build by
-`scripts/download_embedding_model.py`): no key, no cost, ~4 ms per query, no text leaves the machine. English only.
+Target: **hosted BAAI/bge-m3 on Hugging Face (`EMBEDDING_PROVIDER=huggingface`, 1024 dimensions), see "Embeddings: hosted BAAI/bge-m3" below.** Until that is configured and validated the app keeps the previous
+default, **BAAI bge-small-en-v1.5, int8 ONNX, 384 dimensions**, run locally (downloaded and checksum-pinned at image build by `scripts/download_embedding_model.py`): this is the rollback path and is removed once the hosted index is validated.
 `EMBEDDING_PROVIDER=openai` uses any OpenAI-compatible `/embeddings` API (asks for `EMBEDDING_DIM` dimensions); `hash` is the offline test baseline.
 
 Every chunk records the model that embedded it, and vector search only compares chunks of the *current* model, so incompatible vectors are never mixed.
@@ -98,8 +98,8 @@ with a restricted environment, so pass the settings explicitly, e.g. Claude Desk
 
 ## Agent runtime (multi-model, orchestrator-owned tools)
 
-`app/agent/runtime.py`: `ModelMode.QUICK/BALANCED/DEEP` map to `AGENT_MODEL_*`. The orchestrator validates and runs tools from a read-only registry and
-returns results to the model (no model needs native MCP). It is transport-independent; wiring it into the voice path / an HTTP route is the next step.
+`ModelMode.QUICK/BALANCED/DEEP` map to `AGENT_MODEL_*`. The orchestrator validates and runs tools from a read-only registry and
+returns results to the model (no model needs native MCP). See "Agent orchestration: LangGraph" below for the current implementation.
 
 ## Security notes
 
@@ -173,3 +173,103 @@ Voice uses `VOICE_AGENT_MODE` (default quick). Set `AGENT_VOICE_ENABLED=false` t
 `docker compose exec -e PYTHONPATH=/srv app python scripts/agent_eval.py` runs ten visitor questions across the three modes with real Claude calls and real tools and writes `docs/agent_eval_results.json`
 (copy it out of the container: `docker compose cp app:/tmp/eval.json docs/`; use `--out`). Cost is shown only if you supply prices (`AGENT_PRICES_JSON`).
 Live tests: `RUN_LIVE_TESTS=1 docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest tests/test_agent_live.py`.
+
+---
+
+## Agent orchestration: LangGraph (Phase 14.5)
+
+`app/agent/graph.py` is the current orchestrator. **LangChain** supplies the model and tool abstractions (`ChatAnthropic` for Claude streaming, thinking and
+tool calling; message types; `StructuredTool` with Pydantic argument models generated from `TOOL_SPECS`). **LangGraph** supplies the control flow (a
+`StateGraph` with a typed state and conditional edges) and the streaming (`astream`, custom stream mode). Everything that makes it safe is unchanged and shared:
+`KnowledgeTools` (the only implementation of the seven tools), `ToolRegistry` validation, public/private isolation, `AgentEvent`, metrics, `AgentVoiceLLM`.
+
+```
+START -> init -> retrieve -> call_model --tool calls?--> tools --> call_model ...   (bounded by AGENT_MAX_ITERATIONS / AGENT_MAX_TOOL_CALLS)
+                                  |                                                  
+                                  +-- no --> finalize -> END          provider failure -> handle_error -> END
+```
+
+| Node | What it does |
+|---|---|
+| `init` | records the requested mode and its model (from configuration only), emits `agent.started` / `agent.mode_selected` |
+| `retrieve` | optional deterministic pre-retrieval (`AGENT_PRERETRIEVE=off\|voice\|all`, default off): the existing router + hybrid search, one capped sanitised block, no model call |
+| `call_model` | streams one Claude turn (text deltas to the custom stream), explicit fallback to Quick on a provider failure before any text, no tools on the last allowed call |
+| `tools` | application-controlled: validate against the registry, refuse repeats and over-budget calls, run with `AGENT_TOOL_TIMEOUT_S`, return a `ToolMessage` |
+| `finalize` | an empty answer is a failure (`empty_answer`), never a silent "ok" |
+| `handle_error` | emits `agent.failed`; the caller gets a clean 502 (HTTP) or a short spoken fallback line (voice) |
+
+State (`AgentState`) holds only what execution needs: the conversation messages (tool results live there as `ToolMessage`), a capped context string, source *references*,
+tool-call summaries (name, outcome, milliseconds, never arguments or results), counters, the fallback record and a safe error kind. No keys, no prompts, no private records beyond the tool
+results the model is entitled to see. LangChain tracing is disabled (`LANGSMITH_TRACING=false`): traces would contain private data.
+
+**Selecting the implementation:** `AGENT_IMPL=langgraph|custom`. `custom` is the previous hand-written loop in `app/agent/runtime.py`, kept for one release as the documented rollback
+(`AGENT_IMPL=custom`, restart). Both expose the same `stream` / `respond` / `is_busy` surface, so `/ask`, `/ask/stream` and the voice `AgentVoiceLLM` do not know which one runs.
+
+**Streaming:** nodes write `{"delta": text}` and `{"event": {...}}` to the custom stream; `LangGraphAgent.stream` yields deltas (SSE `delta` events, the voice sentence chunker) and re-emits events
+through the existing `AgentEvent` protocol, so the browser contract is identical. Thinking blocks are never text and never leave the process.
+
+**Cancellation:** the Session cancels the answer task on barge-in / new speech / disconnect; `CancelledError` propagates through `astream` into the running node (the Anthropic stream or the tool
+call), the run records `agent.cancelled`, releases its concurrency slot and leaves no task behind. The next question starts a fresh graph run: nothing is shared between runs or visitors.
+
+## GitHub inventory (Phase 14.5)
+
+The GitHub integration here is the REST API (no GitHub MCP server was configured in the Claude Code environment when this was built). Public repositories only. To stay inside the unauthenticated
+quota (60 requests/hour) README and documentation are read from `raw.githubusercontent.com` (`GITHUB_RAW_URL`), so a full sync costs about one REST request per repository (its tree) plus one listing request.
+Everything imported is private and unverified. Any other importer (for example a GitHub MCP client) must write `source_uri = github:<owner>/<repo>/<path>`: the same key replaces instead of duplicating.
+
+```
+python -m app.knowledge.cli github-sync [--wait]        # incremental; --wait sleeps past a rate-limit reset and resumes
+python -m app.knowledge.cli github-audit                # docs/github_inventory.md + .json: totals, categories, mapping, what needs review
+python -m app.knowledge.cli github-projects [--apply]   # dry run by default; --apply creates PRIVATE, UNVERIFIED project records and links repositories
+python -m app.knowledge.cli github-classify REPO CATEGORY [--reason ...]   # your override; later syncs keep it
+python -m app.knowledge.cli review [--table github_repos|projects|knowledge_documents]
+python -m app.knowledge.cli approve github_repos ID... --public --verify   # also approves that repository's documents
+```
+
+Categories (rule-based, with the evidence in `category_reason`): `major_personal_project`, `professional_project` (never assigned automatically: repository authorship does not prove professional
+ownership; a repository that mentions one of your employers is only flagged), `experiment`, `learning`, `fork`, `archived_or_inactive`, `incomplete`, `unknown`.
+
+### LangGraph vs the custom loop: measured parity (REAL Claude calls, real tools, owner visibility, same 10 questions, same day, same data)
+
+Files: `docs/agent_eval_custom_rerun.json` (custom), `docs/agent_eval_langgraph.json` (LangGraph). Judge = Claude Haiku (noisy: expect +-2 on "grounded" between identical runs).
+
+| | Quick custom / LG | Balanced custom / LG | Deep custom / LG |
+|---|---|---|---|
+| Tool selection ok | 10 / 10 | 10 / 10 | 10 / 10 |
+| Tool failures, false claims | 0, 0 / 0, 0 | 0, 0 / 0, 0 | 0, 0 / 0, 0 |
+| Correctness (keyword groups) | 1.0 / 0.9 | 1.0 / 1.0 | 1.0 / 1.0 |
+| Judged grounded | 6 / 6 | 8 / 7 | 4 / 6 |
+| Median first token | 902 / 868 ms | 921 / 1018 ms | 8175 / 9144 ms |
+| Median total | 3.5 / 3.7 s | 5.6 / 5.9 s | 8.2 / 9.2 s |
+| Tokens in (sum) | 73k / 72k | 83k / 81k | 106k / 104k |
+
+Reading: identical tool choices and no regressions in any hard check; correctness and grounded differences are within the noise seen between two runs of the same implementation. Latency is equal within run-to-run variance for Quick and Balanced;
+Deep ran about 1 s slower on this sample (Opus variance; one run each, not a benchmark). The same 26 behavioural tests (fallback, caps, cancellation, HTTP, SSE, voice) pass against both (`tests/test_agent_integration.py` runs every test twice).
+The Phase 14 numbers in `docs/agent_eval_results.json` predate the GitHub documents and are not comparable.
+
+### Embeddings: hosted BAAI/bge-m3 (Hugging Face)
+
+`EMBEDDING_PROVIDER=huggingface` embeds documents and queries with **BAAI/bge-m3 through Hugging Face hosted inference**: no weights are downloaded and no model (ONNX, PyTorch, Transformers) runs locally.
+Dense 1024-dimensional vectors go into the existing pgvector pipeline; full-text search is unchanged, so hybrid retrieval (keyword + vector, RRF) works as before.
+
+Which route (checked against Hugging Face's public provider mapping): BGE-M3 is served for **feature-extraction by `deepinfra` and `parasail`** (Inference Providers); `hf-inference` lists it only as sentence-similarity. Use either
+a **dedicated Inference Endpoint** (`HF_EMBEDDING_ENDPOINT_URL`, preferred for production) or an explicit provider (`HF_EMBEDDING_PROVIDER`). One of them is required together with `HF_TOKEN`; if anything is missing the app logs what, keeps answering with keyword
+search, and the CLI refuses to index. There is no fallback to local inference.
+
+Reliability (`HuggingFaceEmbedder`): batches of `HF_BATCH_SIZE`, at most `HF_CONCURRENCY` in flight, `HF_TIMEOUT_S` per request, `HF_MAX_RETRIES` retries with exponential backoff (and `Retry-After`) for 429/5xx/timeouts/connection errors,
+credential problems (401/403/404) are configuration errors and are not retried, every response is checked for shape, finiteness and width (`EMBEDDING_DIM` must equal what the service returns: 1024), the token never appears in a log or error.
+
+**Migration (non-destructive).** Migration 0004 adds `embedding_1024` / `embedding_model_1024` next to the original 384-dim `embedding`. Chunk ids, text and metadata are shared, so nothing is duplicated, and each column has its own model id, so vectors of
+different models are never compared. The old index keeps answering until you drop it.
+
+```
+# 1. set HF_TOKEN, HF_EMBEDDING_ENDPOINT_URL (or HF_EMBEDDING_PROVIDER), EMBEDDING_PROVIDER=huggingface, EMBEDDING_DIM=1024  (restart the app after step 4)
+python -m app.knowledge.cli embedding-status
+python -m app.knowledge.cli reembed --stats-out docs/embedding_index_stats.json   # batched, progress shown, resumable: if interrupted, run it again
+python -m app.knowledge.cli embedding-validate                                    # nothing pending, real service width, self-retrieval of a chunk sample
+python scripts/embedding_eval.py                                                  # hosted latency + retrieval quality (docs/embedding_eval_hosted.json)
+# 4. restart the app with the new settings; once you are satisfied:
+python -m app.knowledge.cli embedding-drop-old --yes                              # refuses unless the new index validates
+```
+Rollback before the drop: set `EMBEDDING_PROVIDER=onnx`, `EMBEDDING_DIM=384` and restart (the old vectors are still there). After the drop, rolling back means re-embedding with the old provider (`reembed`).
+`docs/embedding_baseline_local.json` is the earlier local-CPU measurement (bge-small and a local bge-m3 trial, taken before the hosted decision); it is only the retrieval-quality baseline to compare against, not a benchmark of the hosted service.

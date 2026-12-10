@@ -31,7 +31,8 @@ def create_app(
     llm: LLMProvider | None = None,
     tts_factory: Callable[[], TTSProvider] | None = None,
     agent_runtime=None,  # a ready AgentRuntime (tests); otherwise built from chat_model / Claude
-    chat_model=None,  # an agent ChatModel (tests inject a scripted one); default: Claude, when a key and the knowledge DB exist
+    chat_model=None,  # an agent ChatModel for the custom runtime (tests inject a scripted one); default: Claude, when a key and the knowledge DB exist
+    chat_factory=None,  # (mode, max_tokens) -> LangChain chat model for the LangGraph agent (tests inject a scripted one)
 ) -> FastAPI:
     """`vad_model` / `stt_factory` can be injected (tests pass fakes); otherwise they're built
     from settings. A factory (not an instance) because every session needs its own connection."""
@@ -63,20 +64,29 @@ def create_app(
     hub = MetricsHub(settings)
     set_hub(hub)  # providers report connection problems through the process-wide hub
 
-    agent = agent_runtime  # the shared AgentRuntime: powers /api/knowledge/ask AND (voice_agent_mode) the voice assistant
+    agent = agent_runtime  # the shared agent: powers /api/knowledge/ask AND (voice_agent_mode) the voice assistant
     if agent is None and knowledge is not None:
-        from app.agent.runtime import AgentRuntime, ClaudeChatModel, ToolRegistry
+        from app.agent.runtime import ToolRegistry
         from app.knowledge.tools import KnowledgeTools
-        chat = chat_model
-        if chat is None and settings.anthropic_api_key.get_secret_value() and settings.llm_enabled and not llm_injected:
-            import anthropic
-            chat = ClaudeChatModel(anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value(), max_retries=0,
-                                                            timeout=anthropic.Timeout(60.0, connect=5.0)),
-                                   first_token_timeout_s=settings.agent_first_token_timeout_s)
-        if chat is not None:
-            svc = knowledge[0]
-            agent = AgentRuntime(chat, ToolRegistry(KnowledgeTools(svc, public_only=True)), settings, hub=hub,
-                                 registry_factory=lambda public_only: ToolRegistry(KnowledgeTools(svc, public_only=public_only)))
+        key = settings.anthropic_api_key.get_secret_value()
+        svc = knowledge[0]
+        registry_factory = lambda public_only: ToolRegistry(KnowledgeTools(svc, public_only=public_only))  # noqa: E731
+        registry = ToolRegistry(KnowledgeTools(svc, public_only=True))
+        use_langgraph = chat_model is None and settings.agent_impl == "langgraph"  # an injected old-protocol ChatModel means the custom runtime
+        if use_langgraph and (chat_factory is not None or (key and settings.llm_enabled and not llm_injected)):
+            from app.agent.graph import LangGraphAgent, make_claude
+            factory = chat_factory or (lambda mode, max_tokens: make_claude(settings, mode, max_tokens, key))
+            agent = LangGraphAgent(factory, registry, settings, hub=hub, registry_factory=registry_factory,
+                                   retriever=lambda q, public_only: svc.retrieve(q, public_only=public_only))
+        elif not use_langgraph:
+            from app.agent.runtime import AgentRuntime, ClaudeChatModel
+            chat = chat_model
+            if chat is None and key and settings.llm_enabled and not llm_injected:
+                import anthropic
+                chat = ClaudeChatModel(anthropic.AsyncAnthropic(api_key=key, max_retries=0, timeout=anthropic.Timeout(60.0, connect=5.0)),
+                                       first_token_timeout_s=settings.agent_first_token_timeout_s)
+            if chat is not None:
+                agent = AgentRuntime(chat, registry, settings, hub=hub, registry_factory=registry_factory)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

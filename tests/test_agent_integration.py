@@ -21,6 +21,20 @@ from tests.test_session_tts import Browser
 
 ST = Settings(_env_file=None)
 
+# Every test here runs twice: against the custom runtime and against the LangGraph agent (same scripted models, same assertions).
+IMPL = ["custom"]
+
+
+@pytest.fixture(autouse=True, params=["custom", "langgraph"])
+def impl(request):
+    IMPL[0] = request.param
+    yield request.param
+
+
+def custom_only():
+    if IMPL[0] != "custom":
+        pytest.skip("tests the custom runtime's own Anthropic adapter; LangGraph uses langchain-anthropic (covered by the live tests)")
+
 
 class Scripted:
     """A streaming ChatModel. Each script item is (text, [ToolCall...]), an Exception to raise, or "HANG" (never answers)."""
@@ -46,6 +60,57 @@ class Scripted:
             raise
 
 
+class LCAdapter:
+    """Lets a `Scripted` model drive the LangGraph agent: LangChain messages in, LangChain chunks out. It converts back to the
+    Anthropic-style message shape the assertions were written against, so both orchestrators are checked identically."""
+    def __init__(self, scripted):
+        self.s = scripted
+
+    def factory(self, mode, max_tokens):
+        return _Handle(self.s, mode, max_tokens)
+
+
+class _Handle:
+    def __init__(self, scripted, mode, max_tokens):
+        self.s, self.mode, self.max_tokens, self.tools = scripted, mode, max_tokens, []
+
+    def bind_tools(self, tools):
+        self.tools = [{"name": t.name} for t in tools]
+        return self
+
+    @staticmethod
+    def _old(messages):
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+        out = []
+        for m in messages:
+            if isinstance(m, HumanMessage):
+                out.append({"role": "user", "content": m.content})
+            elif isinstance(m, AIMessage):
+                text = m.content if isinstance(m.content, str) else "".join(b.get("text", "") for b in m.content if b.get("type") == "text")
+                out.append({"role": "assistant", "content": ([{"type": "text", "text": text}] if text else [])
+                            + [{"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["args"]} for c in m.tool_calls]})
+            elif isinstance(m, ToolMessage):
+                block = {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content, "is_error": m.status == "error"}
+                if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                    out[-1]["content"].append(block)
+                else:
+                    out.append({"role": "user", "content": [block]})
+        return out
+
+    async def astream(self, messages):
+        from langchain_core.messages import AIMessageChunk
+        async for x in self.s.stream_turn(model=model_for(self.mode, ST), system=messages[0].content, messages=self._old(messages[1:]), tools=self.tools,
+                                          max_tokens=self.max_tokens, options=options_for(self.mode, ST)):
+            if isinstance(x, str):
+                yield AIMessageChunk(content=x)
+                continue
+            yield AIMessageChunk(content="", response_metadata={"stop_reason": x.stop_reason},
+                                 tool_call_chunks=[{"name": c.name, "args": json.dumps(c.input), "id": c.id, "index": i, "type": "tool_call_chunk"}
+                                                   for i, c in enumerate(x.tool_calls)],
+                                 usage_metadata={"input_tokens": x.input_tokens or 0, "output_tokens": x.output_tokens or 0,
+                                                 "total_tokens": (x.input_tokens or 0) + (x.output_tokens or 0)})
+
+
 class StubRegistry(ToolRegistry):
     def __init__(self, fns):
         self.specs, self._fns = TOOL_SPECS, fns
@@ -61,7 +126,11 @@ async def ok_tool(**_):
 
 def runtime(chat, fns=None, **settings):
     st = Settings(_env_file=None, **settings)
-    return AgentRuntime(chat, StubRegistry(fns or {n["name"]: ok_tool for n in TOOL_SPECS}), st)
+    reg = StubRegistry(fns or {n["name"]: ok_tool for n in TOOL_SPECS})
+    if IMPL[0] == "langgraph":
+        from app.agent.graph import LangGraphAgent
+        return LangGraphAgent(LCAdapter(chat).factory, reg, st)
+    return AgentRuntime(chat, reg, st)
 
 
 def events_of(rt, **kw):
@@ -296,6 +365,7 @@ class FakeStream:
 
 
 def test_claude_adapter_streams_text_collects_tool_use_and_usage_and_sets_thinking_and_effort():
+    custom_only()
     import anthropic
     sent = []
 
@@ -338,6 +408,7 @@ async def _collect(cm):
 
 
 def test_claude_adapter_first_token_timeout_is_a_provider_timeout():
+    custom_only()
     class Slow:
         def stream(self, **kw):
             class S(FakeStream):
@@ -359,8 +430,12 @@ def _http(tmp_path, chat, **kw):
     asyncio.run(kb.seed(tmp_path))
     s = Settings(_env_file=None, database_url=DB_URL, knowledge_db_schema=kb.schema, stt_enabled=False, vad_enabled=False, tts_enabled=False,
                  llm_enabled=False, knowledge_admin_token="adm", **kw)
-    c = TestClient(create_app(s, chat_model=chat))
+    if IMPL[0] == "langgraph":
+        c = TestClient(create_app(s.model_copy(update={"agent_impl": "langgraph"}), chat_factory=LCAdapter(chat).factory))
+    else:
+        c = TestClient(create_app(s, chat_model=chat))
     c.__enter__()
+    assert type(c.app.state.agent).__name__ == ("LangGraphAgent" if IMPL[0] == "langgraph" else "AgentRuntime")  # the right orchestrator is under test
     return c, kb
 
 

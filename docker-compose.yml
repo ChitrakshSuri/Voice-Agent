@@ -15,10 +15,12 @@ services:
       - ./alembic.ini:/srv/alembic.ini:ro
       - ./knowledge:/srv/knowledge  # personal knowledge: seed files + documents (edit, then run the seed command)
       - ./README.md:/srv/README.md:ro
-      - ./docs:/srv/docs:ro
+      - ./docs:/srv/docs  # the audit/eval commands write reports here
       - ./scripts:/srv/scripts:ro
     environment:
       - METRICS_DB_PATH=/srv/data/metrics.db
+      - LANGSMITH_TRACING=false     # LangChain never sends traces: prompts and tool results contain private records
+      - LANGCHAIN_TRACING_V2=false
       - DATABASE_URL=postgresql://voice:${POSTGRES_PASSWORD:-voice-dev-only}@db:5432/voice   # no depends_on: the voice agent starts without the database
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 

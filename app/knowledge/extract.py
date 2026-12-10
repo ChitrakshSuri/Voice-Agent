@@ -32,7 +32,17 @@ def extract_text(data: bytes, filename: str) -> str:
         from pypdf import PdfReader  # only needed for PDFs
         reader = PdfReader(io.BytesIO(data))
         return "\n\n".join((p.extract_text() or "").strip() for p in reader.pages).strip()
-    return data.decode("utf-8", errors="replace")
+    return decode_text(data)
+
+
+def decode_text(data: bytes) -> str:
+    """Bytes to text. Windows editors save UTF-16 (BOM ff fe / fe ff) and UTF-8 with a BOM: decode those properly, and never let a
+    NUL byte through (PostgreSQL text cannot hold it and the document would be refused)."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", errors="replace")
+    else:
+        text = data.decode("utf-8-sig", errors="replace")
+    return text.replace("\x00", "")
 
 
 @dataclass

@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     github_include_forks: bool = False  # forks are someone else's work: skipped unless you opt in
     github_fetch_docs: bool = True  # besides the README: ARCHITECTURE.md, DESIGN.md and docs/*.md (up to 5 files)
     github_api_url: str = "https://api.github.com"
+    github_raw_url: str = "https://raw.githubusercontent.com"  # README/docs are read here (no REST quota); "" = use the REST API for everything
+    agent_impl: Literal["langgraph", "custom"] = "langgraph"  # orchestrator: LangGraph StateGraph, or the previous hand-written loop (rollback path)
+    agent_preretrieve: Literal["off", "voice", "all"] = "off"  # run the deterministic retrieval node before the first model call (saves a tool round trip)
     agent_model_quick: str = ""  # empty = LLM_MODEL (Claude Haiku)
     agent_model_balanced: str = "claude-sonnet-5-5"
     agent_model_deep: str = "claude-opus-5-5"
@@ -142,9 +145,28 @@ class Settings(BaseSettings):
     rate_limit_ask_per_minute: int = 10
     trust_proxy_headers: bool = False  # True only behind a proxy you control: the client is then X-Forwarded-For's first hop
     knowledge_retrieval_timeout_s: float = 1.5  # voice: give up on retrieval after this long and answer without it
-    embedding_provider: Literal["hash", "onnx", "openai"] = "onnx"  # onnx = local bge-small (default); hash = offline test baseline; openai = any /embeddings API
+    embedding_provider: Literal["hash", "onnx", "openai", "huggingface", "cloudflare"] = "onnx"  # onnx = local bge-small (default); hash = offline test baseline; openai = any /embeddings API
     embedding_model_dir: str = "models/bge-small-en-v1.5"
     embedding_dim: int = 384  # must equal the vector(384) column
+    # Hosted Hugging Face inference (EMBEDDING_PROVIDER=huggingface): BAAI/bge-m3, 1024 dimensions (set EMBEDDING_DIM=1024). Nothing runs locally.
+    # Cloudflare Workers AI (EMBEDDING_PROVIDER=cloudflare): @cf/baai/bge-m3, 1024 dimensions (set EMBEDDING_DIM=1024). Hosted; nothing runs locally.
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: SecretStr = SecretStr("")  # never logged or returned
+    cloudflare_embedding_model: str = "@cf/baai/bge-m3"
+    cf_batch_size: int = 32
+    cf_concurrency: int = 4
+    cf_timeout_s: float = 30.0
+    cf_max_retries: int = 5
+    cf_backoff_s: float = 1.0
+    hf_token: SecretStr = SecretStr("")  # never logged or returned
+    hf_embedding_model: str = "BAAI/bge-m3"
+    hf_embedding_endpoint_url: str = ""  # a dedicated Inference Endpoint (preferred for production)
+    hf_embedding_provider: str = ""  # or an Inference Provider that serves the model as feature-extraction (deepinfra, parasail); one of the two is required
+    hf_batch_size: int = 32
+    hf_concurrency: int = 4
+    hf_timeout_s: float = 30.0
+    hf_max_retries: int = 5
+    hf_backoff_s: float = 1.0
     embedding_model: str = "text-embedding-3-small"
     embedding_api_url: str = "https://api.openai.com/v1"
     embedding_api_key: SecretStr = SecretStr("")

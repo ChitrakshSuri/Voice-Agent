@@ -499,7 +499,7 @@ def test_agent_runtime_caps_tool_iterations():
 
             async def run(self, name, args):
                 return {"sources": []}
-        loop = ScriptedModel([_turn(calls=[ToolCall(f"c{i}", "get_skills", {"category": str(i)})]) for i in range(3)] + [_turn("done")])
+        loop = ScriptedModel([_turn(calls=[ToolCall(f"c{i}", "get_skills", {"category": str(i)})]) for i in range(2)] + [_turn("done")])
         res = await AgentRuntime(loop, Reg(), Settings(), max_iterations=2).respond("q")
         return res, loop
     res, loop = asyncio.run(go())

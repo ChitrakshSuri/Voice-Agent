@@ -297,6 +297,14 @@ VOICE_LEAD_IN = ("Before a lookup you may say one very short natural phrase (at 
                  "never narrate the lookup afterwards.")
 
 
+def build_system(settings: Settings, channel: str = "text", base: str | None = None, context: str = "") -> str:
+    """The system prompt, identical for every orchestrator (custom loop and LangGraph). `context` is an optional pre-retrieved block."""
+    owner = settings.knowledge_owner_name
+    style = (base or STYLE["voice"]) if channel == "voice" else STYLE["text"]
+    extra = VOICE_LEAD_IN if channel == "voice" else ""
+    return "\n\n".join(x for x in (style, grounding(owner), TOOL_INSTRUCTIONS.format(owner=owner), extra, context) if x)
+
+
 class AgentRuntime:
     def __init__(self, chat: ChatModel, registry: ToolRegistry | None, settings: Settings, *, max_iterations: int | None = None,
                  registry_factory: Callable[[bool], ToolRegistry] | None = None, hub: Any = None) -> None:
@@ -310,10 +318,7 @@ class AgentRuntime:
         return self._slots[mode].locked()
 
     def system(self, channel: str = "text", base: str | None = None) -> str:
-        owner = self.s.knowledge_owner_name
-        style = (base or STYLE["voice"]) if channel == "voice" else STYLE["text"]
-        extra = VOICE_LEAD_IN if channel == "voice" else ""
-        return "\n\n".join(x for x in (style, grounding(owner), TOOL_INSTRUCTIONS.format(owner=owner), extra) if x)
+        return build_system(self.s, channel, base)
 
     def _registry(self, public_only: bool) -> ToolRegistry:
         if public_only or self.registry_factory is None:
