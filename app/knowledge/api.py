@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.knowledge.ingest import IngestError, ingest_document
 from app.knowledge.prompt import build_system
+from app.knowledge.ratelimit import RateLimiter, client_ip
 from app.knowledge.service import KnowledgeService
 from app.providers.llm_base import LLMStats
 from app.utils.logging import get_logger
@@ -43,8 +44,21 @@ class IngestBody(BaseModel):
 
 
 def make_router(settings, get_service, get_llm) -> APIRouter:
-    router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
     token = settings.knowledge_admin_token.get_secret_value()
+    limiter = RateLimiter()
+
+    async def throttle(request: Request, authorization: str | None = Header(default=None)):
+        """Anonymous callers are rate limited per client; /ask (an LLM call) and /search have lower limits. The admin is exempt."""
+        if is_admin(authorization):
+            return
+        path = request.url.path.rsplit("/", 1)[-1]
+        bucket, limit = (("ask", settings.rate_limit_ask_per_minute) if path == "ask" else
+                         ("search", settings.rate_limit_per_minute // 2) if path == "search" else ("read", settings.rate_limit_per_minute))
+        wait = limiter.check(client_ip(request, settings.trust_proxy_headers), bucket, max(1, limit))
+        if wait:
+            raise HTTPException(429, "too many requests", headers={"Retry-After": str(int(wait) + 1)})
+
+    router = APIRouter(prefix="/api/knowledge", tags=["knowledge"], dependencies=[Depends(throttle)])
 
     def service() -> KnowledgeService:
         svc = get_service()

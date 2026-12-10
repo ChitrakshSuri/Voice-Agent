@@ -107,9 +107,24 @@ class Settings(BaseSettings):
     knowledge_owner_name: str = "Chitraksh"  # who the portfolio assistant talks about
     knowledge_admin_token: SecretStr = SecretStr("")  # required for /api/knowledge/ingest and private reads; empty = disabled
     knowledge_data_dir: str = "knowledge/data"  # *.toml seed files + documents ingested by `python -m app.knowledge.cli seed`
+    knowledge_private_dir: str = "knowledge/private"  # *.toml here are seeded too and are git-ignored (contact details)
+    github_username: str = "ChitrakshSuri"  # whose PUBLIC repositories `github-sync` indexes
+    github_token: SecretStr = SecretStr("")  # optional; raises the API limit from 60 to 5000 requests/hour. Server-side only.
+    github_exclude_repos: str = ""  # comma-separated repository names never synced (also: `cli github-exclude NAME`)
+    github_include_forks: bool = False  # forks are someone else's work: skipped unless you opt in
+    github_fetch_docs: bool = True  # besides the README: ARCHITECTURE.md, DESIGN.md and docs/*.md (up to 5 files)
+    github_api_url: str = "https://api.github.com"
+    agent_model_quick: str = ""  # empty = LLM_MODEL (Claude Haiku)
+    agent_model_balanced: str = "claude-sonnet-5-5"
+    agent_model_deep: str = "claude-opus-5-5"
+    agent_max_tokens: int = 600
     knowledge_top_k: int = 5
+    rate_limit_per_minute: int = 60  # anonymous API calls per client per minute (/ask and /search have their own, lower limits)
+    rate_limit_ask_per_minute: int = 10
+    trust_proxy_headers: bool = False  # True only behind a proxy you control: the client is then X-Forwarded-For's first hop
     knowledge_retrieval_timeout_s: float = 1.5  # voice: give up on retrieval after this long and answer without it
-    embedding_provider: Literal["hash", "openai"] = "hash"  # hash = offline lexical baseline; openai = any /embeddings API
+    embedding_provider: Literal["hash", "onnx", "openai"] = "onnx"  # onnx = local bge-small (default); hash = offline test baseline; openai = any /embeddings API
+    embedding_model_dir: str = "models/bge-small-en-v1.5"
     embedding_dim: int = 384  # must equal the vector(384) column
     embedding_model: str = "text-embedding-3-small"
     embedding_api_url: str = "https://api.openai.com/v1"

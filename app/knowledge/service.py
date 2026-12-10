@@ -8,6 +8,7 @@ from datetime import date
 from app.knowledge.embeddings import Embedder
 from app.knowledge.repository import Repository
 from app.knowledge.router import Plan, plan_question
+from app.knowledge.safety import sanitize
 from app.utils.logging import get_logger
 
 log = get_logger("knowledge")
@@ -39,6 +40,7 @@ class KnowledgeContext:
     sources: list[Source] = field(default_factory=list)
     elapsed_ms: float = 0.0
     degraded: str | None = None           # e.g. "database_unavailable"
+    flagged: int = 0                      # lines removed from retrieved text because they looked like instructions
 
     @property
     def empty(self) -> bool:
@@ -96,8 +98,8 @@ class KnowledgeService:
         fts = await self.repo.search_fts(query, 20, public_only, kinds, project_slug)
         vec: list[dict] = []
         try:
-            (emb,) = await asyncio.wait_for(self.embedder.embed([query]), self.embed_timeout_s)
-            vec = await self.repo.search_vector(emb, 20, public_only, kinds, project_slug)
+            (emb,) = await asyncio.wait_for(self.embedder.embed_queries([query]), self.embed_timeout_s)
+            vec = await self.repo.search_vector(emb, 20, self.embedder.model_id, public_only, kinds, project_slug)
         except (asyncio.TimeoutError, OSError, ValueError, Exception) as e:  # embedding is optional: full-text still works
             if isinstance(e, asyncio.CancelledError):
                 raise
@@ -145,13 +147,21 @@ class KnowledgeService:
             n = len(ctx.sources) + 1
             src = Source(r["title"], r["kind"], r["source_uri"], _tag(r["verification_status"]), r["heading"])
             ctx.sources.append(src)
-            ctx.passages.append(f"[S{n}] ({r['kind']}, {src.status}, from {src.label()}, updated {r['updated_at']:%Y-%m-%d}) {r['content']}")
+            ctx.passages.append(f"[S{n}] ({r['kind']}, {src.status}, from {src.label()}, updated {r['updated_at']:%Y-%m-%d}) {self._clean(r['content'], ctx)}")
         if plan.project and not ctx.passages:  # nothing matched the words: still give the project's own documents
             for r in await self.repo.project_chunks(plan.project, 3, public_only):
                 n = len(ctx.sources) + 1
                 src = Source(r["title"], r["kind"], r["source_uri"], _tag(r["verification_status"]), r["heading"])
                 ctx.sources.append(src)
-                ctx.passages.append(f"[S{n}] ({r['kind']}, {src.status}, from {src.label()}) {r['content']}")
+                ctx.passages.append(f"[S{n}] ({r['kind']}, {src.status}, from {src.label()}) {self._clean(r['content'], ctx)}")
+
+    @staticmethod
+    def _clean(text: str, ctx: "KnowledgeContext") -> str:
+        text, removed = sanitize(text)
+        ctx.flagged += removed
+        if removed:
+            log.warning("knowledge_injection_lines_removed", extra={"lines": removed})
+        return text
 
     def _fact(self, ctx: KnowledgeContext, text: str, title: str, kind: str, ref: str, status: str) -> None:
         n = len(ctx.sources) + 1
@@ -197,7 +207,7 @@ class KnowledgeService:
             if not rows and not quiet:
                 self._fact(ctx, "No experience records are available.", "Experience table", "database", "experience", "verified")
             for r in rows:
-                self._fact(ctx, f"{r['title']} at {r['company']} ({r['employment_type']}), {_span(r['start_date'], r['end_date'])}. "
+                self._fact(ctx, f"{r['title']} at {r['company']}{'' if r['employment_type'] in (None, '', 'unspecified') else ' (' + r['employment_type'] + ')'}, {_span(r['start_date'], r['end_date'])}. "
                                 f"{r['description'] or ''} Technologies: {', '.join(r['technologies']) or 'not recorded'}.",
                            f"{r['title']} at {r['company']}", "database", f"experience:{r['company']}", r["verification_status"])
         elif intent == "skills":
@@ -226,6 +236,29 @@ class KnowledgeService:
                     parts.append(f"{skill[0]['years']} years recorded")
                 status = "verified" if all(x["verification_status"] == "verified" for x in projs + jobs + skill) else "unverified"
                 self._fact(ctx, "; ".join(parts) + ".", f"{t} usage", "database", f"tech:{t}", status)
+        elif intent == "current_role":
+            rows = [r for r in await repo.experience(public_only) if r["end_date"] is None]
+            if not rows:
+                self._fact(ctx, "No current role is recorded (no experience record is open-ended).", "Experience table", "database", "experience", "verified")
+            for r in rows:
+                self._fact(ctx, f"Current role: {r['title']} at {r['company']}, since {r['start_date']:%b %Y}. {r['description'] or ''} "
+                                f"Technologies: {', '.join(r['technologies']) or 'not recorded'}.", f"{r['title']} at {r['company']}", "database",
+                           f"experience:{r['company']}", r["verification_status"])
+        elif intent == "github_repos":
+            rows = await repo.github_repos(public_only)
+            if plan.tech or plan.terms:
+                keys = {t.lower() for t in plan.tech} | set(plan.terms)
+                hit = [r for r in rows if any(k in " ".join([r["name"], r["description"] or "", r["language"] or "", *r["topics"]]).lower() for k in keys)]
+                rows = hit
+            if not rows:
+                if plan.github_explicit and not quiet:
+                    self._fact(ctx, "No matching GitHub repositories are recorded.", "GitHub repositories", "github", "github_repos", "verified")
+            else:
+                for r in rows[:8]:
+                    desc = sanitize(r["description"] or "no description")[0]
+                    self._fact(ctx, f"GitHub repository {r['name']} ({r['language'] or 'language not recorded'}, {r['stars']} stars, "
+                                    f"last pushed {r['pushed_at']:%b %Y}): {desc}" + (f" Topics: {', '.join(r['topics'])}." if r["topics"] else ""),
+                               r["name"], "github", f"github:{r['full_name']}", r["verification_status"])
         elif intent == "education":
             rows = await repo.education(public_only)
             for r in rows or [None]:

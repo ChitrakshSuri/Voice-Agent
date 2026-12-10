@@ -339,3 +339,5 @@ schema in the real PostgreSQL (skipped when the database is unreachable); no pai
 **Schema.** `app/knowledge/migrations/001_knowledge.sql`: `profile`, `experience`, `projects`, `skills`, `education`,
 `certifications`, `knowledge_documents`, `knowledge_chunks (tsvector + vector(384))`, each with `source`, `visibility`,
 `verification_status`, `created_at`, `updated_at`.
+
+**GitHub ingestion, real embeddings (bge-small, local), resume import/approval, the read-only MCP server and the agent runtime** are documented in [knowledge/README.md](knowledge/README.md).

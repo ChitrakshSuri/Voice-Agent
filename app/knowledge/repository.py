@@ -2,7 +2,7 @@
 visibility='public' AND not outdated. `outdated` rows are never returned, to anyone, by these read methods."""
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from app.knowledge.db import Database
@@ -31,7 +31,12 @@ def or_tsquery(text: str) -> str:
 
 def merged_months(intervals: list[tuple[date, date | None]], today: date) -> int:
     """Whole months covered by the union of the intervals (overlapping jobs are not double counted)."""
-    spans = sorted((s, e or today) for s, e in intervals if s <= (e or today))
+    def _end(e: date | None) -> date:
+        if e is None:
+            return today
+        return e + timedelta(days=1) if (e + timedelta(days=1)).day == 1 else e  # "to 31 Jan" means through the end of January
+
+    spans = sorted((s, _end(e)) for s, e in intervals if s <= _end(e))
     total, cur_s, cur_e = 0, None, None
     for s, e in spans:
         if cur_e is None or s > cur_e:
@@ -61,7 +66,15 @@ class Repository:
 
     # ---- structured reads ----
     async def profile(self, public_only: bool = True) -> dict | None:
-        rows = await self._fetch(f"SELECT * FROM profile WHERE {_vis(public_only)} ORDER BY id LIMIT 1")
+        """contact (phone, email) is returned only to private reads, or when the owner approved it (contact_public)."""
+        cols = "id, slug, full_name, headline, summary, location, links, source, visibility, verification_status, created_at, updated_at, contact_public"
+        rows = await self._fetch(
+            f"SELECT {cols}, CASE WHEN {'false' if public_only else 'true'} OR contact_public THEN contact ELSE '{{}}'::jsonb END AS contact "
+            f"FROM profile WHERE {_vis(public_only)} ORDER BY id LIMIT 1")
+        if rows and isinstance(rows[0]["contact"], str):
+            rows[0]["contact"] = json.loads(rows[0]["contact"])
+        if rows and not rows[0]["contact"]:
+            del rows[0]["contact"]  # nothing to show (or not approved): the key does not exist at all
         return rows[0] if rows else None
 
     async def projects(self, public_only: bool = True, tech: str | None = None, text: str | None = None) -> list[dict]:
@@ -143,9 +156,10 @@ class Repository:
                 FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id
                 WHERE c.tsv @@ to_tsquery('english', $1) AND {flt} ORDER BY score DESC LIMIT {int(limit)}""", *args)
 
-    async def search_vector(self, embedding: list[float], limit: int, public_only=True, kinds=None, project_slug=None) -> list[dict]:
-        args: list = [vec_literal(embedding)]
-        flt = self._chunk_filter(public_only, kinds, project_slug, args)
+    async def search_vector(self, embedding: list[float], limit: int, model_id: str, public_only=True, kinds=None, project_slug=None) -> list[dict]:
+        """Only chunks embedded by `model_id` are compared: vectors of other models live in a different space."""
+        args: list = [vec_literal(embedding), model_id]
+        flt = self._chunk_filter(public_only, kinds, project_slug, args) + " AND c.embedding_model = $2"
         return await self._fetch(
             f"""SELECT {self._CHUNK_COLS}, 1 - (c.embedding <=> $1::vector) AS score
                 FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id
@@ -159,22 +173,36 @@ class Repository:
                 WHERE {flt} ORDER BY d.id, c.ordinal LIMIT {int(limit)}""", *args)
 
     # ---- writes (ingestion / seed) ----
-    async def upsert(self, table: str, key_cols: list[str], row: dict[str, Any]) -> None:
+    async def upsert(self, table: str, key_cols: list[str], row: dict[str, Any], *, keep_review_state: bool = False) -> str:
+        """Insert or update one record by its natural key. Returns 'inserted' | 'updated' | 'skipped_verified'.
+        A record the owner has VERIFIED is never overwritten by an unverified one (seed files, resume or GitHub imports).
+        keep_review_state: for imports, an existing record keeps its visibility and verification (a re-import must never
+        hide a public record or reset an approval); only its content fields are refreshed."""
         cols = list(row)
         vals = [json.dumps(v) if isinstance(v, dict) else v for v in row.values()]
-        ph = ", ".join(f"${i + 1}" for i in range(len(cols)))
-        sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c not in key_cols)
+        ph = ", ".join(f"${i + 1}" + ("::jsonb" if isinstance(v, dict) else "") for i, v in enumerate(row.values()))
+        frozen = set(key_cols) | ({"visibility", "verification_status"} if keep_review_state else set())
+        sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c not in frozen)
         conflict = ", ".join(f"lower({c})" if table == "skills" and c == "name" else c for c in key_cols)
         sql = (f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT ({conflict}) "
-               f"DO UPDATE SET {sets}, updated_at = now()")
+               f"DO UPDATE SET {sets + ', ' if sets else ''}updated_at = now() "
+               f"WHERE {table}.verification_status <> 'verified' OR EXCLUDED.verification_status = 'verified' "
+               f"RETURNING (xmax = 0) AS inserted")
         pool = await self.db.pool()
         async with pool.acquire() as con:
-            await con.execute(sql, *vals)
+            rec = await con.fetchrow(sql, *vals)
+        if rec is None:
+            return "skipped_verified"
+        return "inserted" if rec["inserted"] else "updated"
 
-    async def document_hash(self, source_uri: str) -> str | None:
-        return await self._val("SELECT content_hash FROM knowledge_documents WHERE source_uri = $1", source_uri)
+    async def document_state(self, source_uri: str) -> dict | None:
+        rows = await self._fetch(
+            """SELECT d.content_hash, d.visibility, d.verification_status,
+                      (SELECT min(c.embedding_model) FROM knowledge_chunks c WHERE c.document_id = d.id) AS embedding_model
+               FROM knowledge_documents d WHERE d.source_uri = $1""", source_uri)
+        return rows[0] if rows else None
 
-    async def replace_document(self, doc: dict, chunks: list[tuple[int, str | None, str, list[float]]]) -> int:
+    async def replace_document(self, doc: dict, chunks: list[tuple[int, str | None, str, list[float]]], model_id: str) -> int:
         pool = await self.db.pool()
         async with pool.acquire() as con:
             async with con.transaction():
@@ -189,8 +217,8 @@ class Repository:
                     json.dumps(doc.get("metadata", {})), doc.get("source"), doc["visibility"], doc["verification_status"])
                 await con.execute("DELETE FROM knowledge_chunks WHERE document_id = $1", row["id"])
                 await con.executemany(
-                    "INSERT INTO knowledge_chunks (document_id, ordinal, heading, content, embedding) VALUES ($1,$2,$3,$4,$5::vector)",
-                    [(row["id"], o, h, c, vec_literal(e)) for o, h, c, e in chunks])
+                    "INSERT INTO knowledge_chunks (document_id, ordinal, heading, content, embedding, embedding_model) VALUES ($1,$2,$3,$4,$5::vector,$6)",
+                    [(row["id"], o, h, c, vec_literal(e), model_id) for o, h, c, e in chunks])
         return row["id"]
 
     async def counts(self) -> dict[str, int]:
@@ -198,3 +226,113 @@ class Repository:
         for t in ("profile", "experience", "projects", "skills", "education", "certifications", "knowledge_documents", "knowledge_chunks"):
             out[t] = await self._val(f"SELECT count(*) FROM {t}")
         return out
+
+    # ---- review (what is still private / unverified) and approval ----
+    REVIEW_TABLES = {
+        "profile": "full_name", "experience": "company || ' - ' || title", "projects": "name", "skills": "name",
+        "education": "institution", "certifications": "name", "knowledge_documents": "title", "github_repos": "full_name",
+    }
+
+    async def review_rows(self, table: str, only_pending: bool = True) -> list[dict]:
+        label = self.REVIEW_TABLES[table]  # whitelist: table names are never taken from user input unchecked
+        where = "WHERE visibility = 'private' OR verification_status = 'unverified'" if only_pending else ""
+        return await self._fetch(f"SELECT id, {label} AS label, source, visibility, verification_status, updated_at FROM {table} {where} ORDER BY id")
+
+    async def set_review(self, table: str, ids: list[int] | None, *, visibility: str | None = None, verification: str | None = None) -> int:
+        """Approve / change visibility. ids=None means every row of the table. For a GitHub repository the change also
+        applies to its README and documentation chunks' documents."""
+        if table not in self.REVIEW_TABLES:
+            raise ValueError(f"unknown table {table}")
+        sets, args = [], []
+        for col, val in (("visibility", visibility), ("verification_status", verification)):
+            if val is not None:
+                args.append(val)
+                sets.append(f"{col} = ${len(args)}")
+        if not sets:
+            return 0
+        where = ""
+        if ids is not None:
+            args.append(ids)
+            where = f"WHERE id = ANY(${len(args)})"
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            async with con.transaction():
+                changed = await con.fetch(f"UPDATE {table} SET {', '.join(sets)}, updated_at = now() {where} RETURNING id", *args)
+                if table == "github_repos" and changed:
+                    names = [r["full_name"] for r in await con.fetch("SELECT full_name FROM github_repos WHERE id = ANY($1)", [c["id"] for c in changed])]
+                    for n in names:
+                        dargs, dsets = [f"github:{n}/%"], []
+                        for col, val in (("visibility", visibility), ("verification_status", verification)):
+                            if val is not None:
+                                dargs.append(val)
+                                dsets.append(f"{col} = ${len(dargs)}")
+                        await con.execute(f"UPDATE knowledge_documents SET {', '.join(dsets)}, updated_at = now() WHERE source_uri LIKE $1", *dargs)
+        return len(changed)
+
+    # ---- GitHub repositories ----
+    async def github_upsert(self, row: dict[str, Any]) -> str:
+        """Refresh a repository's metadata. Never touches its review state (visibility/verification) or exclusion."""
+        cols = list(row)
+        ph = ", ".join(f"${i + 1}" for i in range(len(cols)))
+        sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c != "full_name")
+        sql = (f"INSERT INTO github_repos ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT (full_name) DO UPDATE SET {sets}, updated_at = now() "
+               f"RETURNING (xmax = 0) AS inserted")
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            rec = await con.fetchrow(sql, *row.values())
+        return "inserted" if rec["inserted"] else "updated"
+
+    async def github_repo(self, full_name: str) -> dict | None:
+        rows = await self._fetch("SELECT * FROM github_repos WHERE lower(full_name) = lower($1)", full_name)
+        return rows[0] if rows else None
+
+    async def github_repos(self, public_only: bool = True, include_excluded: bool = False) -> list[dict]:
+        where = [_vis(public_only)]
+        if not include_excluded:
+            where.append("excluded = false")
+        return await self._fetch(f"SELECT * FROM github_repos WHERE {' AND '.join(where)} ORDER BY pushed_at DESC NULLS LAST, name")
+
+    async def github_update(self, full_name: str, **fields) -> None:
+        sets = ", ".join(f"{c} = ${i + 2}" for i, c in enumerate(fields))
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            await con.execute(f"UPDATE github_repos SET {sets}, updated_at = now() WHERE full_name = $1", full_name, *fields.values())
+
+    async def delete_documents_like(self, source_uri_prefix: str) -> int:
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            rows = await con.fetch("DELETE FROM knowledge_documents WHERE source_uri LIKE $1 RETURNING id", source_uri_prefix + "%")
+        return len(rows)
+
+    # ---- embedding maintenance ----
+    async def embedding_stats(self) -> list[dict]:
+        return await self._fetch("SELECT coalesce(embedding_model, '(none)') AS model, count(*) AS chunks FROM knowledge_chunks GROUP BY 1 ORDER BY 2 DESC")
+
+    async def vector_dim(self) -> int:
+        """The width of the embedding column as the database sees it."""
+        return await self._val("SELECT atttypmod FROM pg_attribute WHERE attrelid = 'knowledge_chunks'::regclass AND attname = 'embedding'")
+
+    async def pending_chunks(self, model_id: str, limit: int) -> list[dict]:
+        return await self._fetch(
+            "SELECT c.id, coalesce(c.heading, '') AS heading, c.content FROM knowledge_chunks c "
+            "WHERE c.embedding_model IS DISTINCT FROM $1 OR c.embedding IS NULL ORDER BY c.id LIMIT $2", model_id, limit)
+
+    async def count_pending(self, model_id: str) -> int:
+        return await self._val("SELECT count(*) FROM knowledge_chunks WHERE embedding_model IS DISTINCT FROM $1 OR embedding IS NULL", model_id)
+
+    async def set_embeddings(self, rows: list[tuple[int, list[float]]], model_id: str) -> None:
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            await con.executemany("UPDATE knowledge_chunks SET embedding = $2::vector, embedding_model = $3 WHERE id = $1",
+                                  [(i, vec_literal(v), model_id) for i, v in rows])
+
+    async def change_vector_dim(self, dim: int) -> None:
+        """Re-shape the embedding column. All vectors are cleared (they cannot be converted); chunk ids, text and
+        document metadata are untouched, and `reembed` refills them. Drops and recreates the ANN index."""
+        pool = await self.db.pool()
+        async with pool.acquire() as con:
+            async with con.transaction():
+                await con.execute("DROP INDEX IF EXISTS knowledge_chunks_emb_idx")
+                await con.execute(f"ALTER TABLE knowledge_chunks ALTER COLUMN embedding TYPE vector({int(dim)}) USING NULL")
+                await con.execute("UPDATE knowledge_chunks SET embedding_model = NULL")
+                await con.execute("CREATE INDEX knowledge_chunks_emb_idx ON knowledge_chunks USING hnsw (embedding vector_cosine_ops)")

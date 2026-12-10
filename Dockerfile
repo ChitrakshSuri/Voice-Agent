@@ -10,6 +10,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Fetch the VAD model at BUILD time (pinned + checksum-verified): fast start, works offline.
 COPY scripts/download_model.py scripts/download_model.py
 RUN python scripts/download_model.py models/silero_vad.onnx
+COPY scripts/download_embedding_model.py scripts/download_embedding_model.py
+RUN python scripts/download_embedding_model.py models/bge-small-en-v1.5
 
 COPY . .
 RUN useradd --create-home appuser && mkdir -p /srv/data && chown -R appuser /srv  # /srv/data: SQLite metrics (a named volume)

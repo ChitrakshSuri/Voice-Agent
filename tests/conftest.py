@@ -34,3 +34,9 @@ def _no_metrics_db_in_tests(monkeypatch):
 def _no_knowledge_database_unless_asked(monkeypatch):
     """The container's DATABASE_URL must not leak into offline tests: knowledge tests pass database_url explicitly."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _hash_embeddings_in_tests(monkeypatch):
+    """Offline tests use the deterministic hash embedder (the real local model is tested explicitly)."""
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "hash")

@@ -11,3 +11,6 @@ tests/fixtures/*.mp3
 # live-test audio (listen to it, do not commit)
 tests/output/
 data/
+
+# personal contact details (phone, email) for the knowledge base: never committed
+knowledge/private/
