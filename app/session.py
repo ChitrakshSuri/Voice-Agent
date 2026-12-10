@@ -5,7 +5,12 @@ Per-session pipeline (each stage is a cancellable task, connected by queues):
   browser audio -> _audio_q -> [audio loop: pre-roll, VAD, state machine, STT gate] -> STT provider
   STT provider events -> [stt loop] -> browser transcripts + TurnDetector -> _turn_q -> [turn loop]
   turn_end -> [llm task: Claude streaming] -> browser (assistant transcript, state)
-                                   \\-> chunker -> _chunk_q -> [chunk loop: logs; TTS goes here later]
+                                   \\-> chunker -> _chunk_q -> [chunk loop] -> TTS stage -> browser audio
+
+`self.machine` (pipeline/conversation_state.py) is the single source of truth for "what is the agent doing":
+every decision that used to be an ad-hoc flag is a state check, and every state change is sent to the browser.
+Every long-running task is started through `_supervise`: a crash is logged, the machine goes to its safe state
+(LISTENING), the browser gets an `error` message, and the session keeps running when possible.
 """
 import asyncio
 import contextlib
@@ -21,13 +26,14 @@ from app.config import Settings
 from app.pipeline.audio_gate import AudioGate
 from app.pipeline.chunker import SentenceChunker
 from app.pipeline.conversation import Conversation
+from app.pipeline.conversation_state import ConversationMachine, Event, Result, State as CState
 from app.pipeline.preroll import PreRollBuffer
 from app.pipeline.tts_stage import TTSStage
 from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, TurnEnd, TurnEvent
 from app.pipeline.vad_model import SileroModel, SileroVadStream
 from app.pipeline.vad_state import VadConfig, VadEvent, VadStateMachine
 from app.prompts import load_system_prompt
-from app.protocol import AudioFormat, Error, Ping, Pong, State, Transcript, Vad, parse_control
+from app.protocol import AudioFormat, Error, PlaybackEnded, PlaybackStarted, Ping, Pong, State, Transcript, Vad, parse_control
 from app.providers.llm_base import LLMProvider, LLMStats
 from app.providers.stt_base import STTEvent, STTProvider
 from app.providers.tts_base import TTSProvider
@@ -93,6 +99,16 @@ class Session:
         self._stopping = False  # a limit was hit: stop feeding the pipeline
         self._send_lock = asyncio.Lock()  # several tasks send on the socket
 
+        # Conversation state machine + everything that hangs off it
+        self.machine = ConversationMachine(barge_in_enabled=settings.barge_in_enabled)
+        self._timers: dict[str, asyncio.TimerHandle] = {}  # thinking / speaking / listening / settle
+        self._bg: set[asyncio.Task] = set()  # fire-and-forget tasks (state messages, fallbacks), cancelled on close
+        self._restarts: dict[str, int] = {}
+        self._tts_done = False  # all audio of the current answer was sent to the browser
+        self._pb_started = False  # the browser reported playback_started for the current answer
+        self._browser_playing = False  # the browser's player queue is non-empty (from its messages)
+        self._turn_started_ms = 0.0  # when the user's current/last speech burst began
+
         # VAD stage
         self._vad_model = vad_model
         self._vad_config = vad_config or vad_config_from_settings(settings)
@@ -114,7 +130,7 @@ class Session:
 
         # Turn detection
         self._turn = TurnDetector(settings.turn_stt_timeout_ms)
-        self._turn_q: asyncio.Queue[TurnEnd] = asyncio.Queue()
+        self._turn_q: asyncio.Queue[tuple[TurnEnd, float]] = asyncio.Queue()  # (turn, when its speech began)
         self._turn_task: asyncio.Task | None = None
         self._turn_timer: asyncio.TimerHandle | None = None
 
@@ -137,7 +153,6 @@ class Session:
         self._tts_factory = tts_factory
         self._stage: TTSStage | None = None
         self._answer_id = 0
-        self._ignore_turn = False  # the user started speaking while the agent was speaking: drop that turn
 
     async def start(self) -> None:
         session_id_var.set(self.session_id)  # set BEFORE create_task: tasks copy the context
@@ -147,6 +162,8 @@ class Session:
             self._llm = None  # the LLM's input is the turn detector's output
         log.info("session_started", extra={
             "vad": self._vad_model is not None, "stt": stt_on, "llm": self._llm is not None})
+        if self.settings.barge_in_enabled:
+            log.warning("barge_in_not_implemented", extra={"note": "BARGE_IN_ENABLED is set but barge-in is Phase 9; speech while speaking is still ignored"})
         if self._llm is not None:
             self._system_prompt = await asyncio.to_thread(load_system_prompt, self.settings.llm_system_prompt_path)
         if self._vad_model is not None:
@@ -154,35 +171,50 @@ class Session:
             if stt_on:
                 self._stt = self._stt_factory()
                 await self._stt.start()  # pre-connect: the socket opens while the user is still silent
-                self._stt_task = asyncio.create_task(self._stt_loop(), name=f"stt-{self.session_id}")
-                self._turn_task = asyncio.create_task(self._turn_loop(), name=f"turn-{self.session_id}")
+                self._stt_task = self._supervise("stt", self._stt_loop, restartable=False)
+                self._turn_task = self._supervise("turn", self._turn_loop)
                 if self._llm is not None:
                     if self._tts_factory is not None and self.settings.echo_enabled:
                         log.warning("tts_disabled", extra={"reason": "ECHO_ENABLED=true is a debug mode without TTS"})
                     elif self._tts_factory is not None:
                         await self._start_tts()
-                    self._chunk_task = asyncio.create_task(self._chunk_loop(), name=f"chunks-{self.session_id}")
-            self._audio_task = asyncio.create_task(self._audio_loop(), name=f"audio-{self.session_id}")
-            await self._send_state("listening")
+                    self._chunk_task = self._supervise("chunks", self._chunk_loop)
+            self._audio_task = self._supervise("audio", self._audio_loop)
+            self._fire(Event.START, "session_started")
 
     async def close(self) -> None:
-        """Idempotent cleanup: stop tasks, close the provider, then the socket."""
+        """Idempotent, orderly shutdown. Producers stop before consumers (audio -> STT -> turns -> LLM ->
+        chunks -> TTS), every step is isolated so one failure cannot skip the rest, and `session_closed`
+        (with the time spent in each state) is always logged."""
         if self._closed:
             return
         self._closed = True
+        self._fire(Event.DISCONNECT, "session_closing")
         if self._turn_timer is not None:
             self._turn_timer.cancel()
-        await self._cancel(self._audio_task)
-        await self._cancel(self._llm_task)
-        await self._cancel(self._chunk_task)
+        self._cancel_timers()
+        for t in list(self._bg):
+            t.cancel()
+
+        async def step(name: str, coro) -> None:
+            try:
+                await coro
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("close_step_failed", extra={"step": name})
+
+        await step("audio", self._cancel(self._audio_task))
+        if self._stt is not None:
+            await step("stt_close", self._stt.close())  # flushes, then its event stream ends with `closed`
+        await step("stt_loop", self._cancel(self._stt_task))
+        await step("turns", self._cancel(self._turn_task))
+        await step("llm", self._cancel(self._llm_task))
+        await step("chunks", self._cancel(self._chunk_task))
         self._discard_chunks()
         if self._stage is not None:
             self._stage.cancel("disconnect")
-            await self._stage.close()
-        if self._stt is not None:
-            await self._stt.close()  # flushes, then its event stream ends with `closed`
-        await self._cancel(self._stt_task)
-        await self._cancel(self._turn_task)
+            await step("tts", self._stage.close())
         if self._vad_stream is not None and self._vad_stream.chunks:
             v = self._vad_stream
             log.info("vad_stats", extra={
@@ -205,7 +237,183 @@ class Session:
                 await self.ws.close()
             except Exception:  # peer already gone; nothing to do
                 pass
-        log.info("session_closed", extra={"duration_s": round(time.monotonic() - self._started_at, 3)})
+        log.info("session_closed", extra={
+            "duration_s": round(time.monotonic() - self._started_at, 3),
+            "state_totals_ms": self.machine.totals(),
+            "transitions": self.machine.transitions,
+            "illegal_transitions": self.machine.illegal,
+        })
+
+    # ---- state machine glue ----
+    def _fire(self, event: Event, reason: str = "", **context) -> Result:
+        """Apply an event to the machine. On a real state change: re-arm the per-state timers and tell the browser."""
+        res = self.machine.fire(event, reason, **context)
+        if res.legal:
+            if res.changed:
+                self._cancel_timers()
+                if res.to_state in (CState.LISTENING, CState.THINKING, CState.SPEAKING, CState.INTERRUPTED):
+                    self._spawn(self._send_state(res.to_state.value), "state-msg")
+            if res.to_state == CState.THINKING and event == Event.TURN_END:
+                self._arm("thinking", self.settings.thinking_timeout_s, self._on_thinking_timeout)
+            elif res.changed and res.to_state == CState.LISTENING:
+                self._arm("listening", self.settings.listening_idle_log_s, self._on_listening_idle)
+            elif res.changed and res.to_state == CState.SPEAKING:
+                self._arm_speaking_timer()
+        return res
+
+    def _spawn(self, coro, name: str) -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(coro, name=f"{name}-{self.session_id}")
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+        return task
+
+    def _arm(self, key: str, delay_s: float, fn, *args) -> None:
+        self._disarm(key)
+        if delay_s > 0 and not self._closed:
+            self._timers[key] = asyncio.get_running_loop().call_later(delay_s, fn, *args)
+
+    def _disarm(self, key: str) -> None:
+        h = self._timers.pop(key, None)
+        if h is not None:
+            h.cancel()
+
+    def _cancel_timers(self) -> None:
+        for key in list(self._timers):
+            self._disarm(key)
+
+    # ---- per-state timeouts ----
+    def _on_listening_idle(self) -> None:
+        self._timers.pop("listening", None)
+        if self.machine.state == CState.LISTENING:
+            log.info("listening_long_silence", extra={"silent_s": round(self.machine.ms_in_state() / 1000, 1)})
+
+    def _on_thinking_timeout(self) -> None:
+        """No audio (or end of text-only answer) this long after the turn ended: say the fallback line."""
+        self._timers.pop("thinking", None)
+        if self.machine.state != CState.THINKING:
+            return
+        log.warning("thinking_timeout", extra={"after_s": round(self.machine.ms_in_state() / 1000, 1)})
+        task = self._llm_task
+        if task is not None and not task.done():
+            if self._inflight_text is not None:
+                self._conv.discard_last_user()  # the question was never answered
+            self._merge_prefix = None
+            self._inflight_text = None
+            task.cancel()
+        self._spawn(self._speak_fallback(task), "fallback")
+
+    async def _speak_fallback(self, cancelled: asyncio.Task | None) -> None:
+        if cancelled is not None:
+            await asyncio.gather(cancelled, return_exceptions=True)  # its cancel handler resets chunks and the stage
+        if self._closed or self.machine.state != CState.THINKING:
+            return  # the user spoke in the meantime
+        text = self.settings.llm_fallback_text
+        self._discard_chunks()
+        self._answer_id += 1
+        aid = self._answer_id
+        self._tts_done = self._pb_started = self._browser_playing = False
+        await self._send_assistant(text, final=True)
+        if self._stage is None:
+            self._fire(Event.TTS_FINISHED, "thinking_timeout_text_only")
+            return
+        self._stage.begin_answer(aid, _now_ms())
+        self._chunk_q.put_nowait(Chunk(0, text, 0.0, aid))
+        self._chunk_q.put_nowait(EndOfAnswer(1, aid))
+
+    def _speaking_deadline_ms(self) -> float:
+        end = self._stage.playback_end_ms if self._stage is not None else 0.0
+        return (end if end > 0 else _now_ms()) + self.settings.speaking_margin_ms
+
+    def _arm_speaking_timer(self) -> None:
+        self._arm("speaking", max(0.0, self._speaking_deadline_ms() - _now_ms()) / 1000, self._on_speaking_timer)
+
+    def _on_speaking_timer(self) -> None:
+        """Hard cap on SPEAKING: the estimated end of the audio sent so far + a margin. Covers a lost
+        `playback_ended` message and a TTS provider that stalls."""
+        self._timers.pop("speaking", None)
+        if self.machine.state != CState.SPEAKING:
+            return
+        if _now_ms() < self._speaking_deadline_ms() - 1:  # more audio was sent since: the cap moved
+            self._arm_speaking_timer()
+            return
+        log.warning("speaking_timeout", extra={
+            "tts_done": self._tts_done, "playback_started_seen": self._pb_started,
+            "browser_playing": self._browser_playing,
+        })
+        if not self._tts_done and self._stage is not None:
+            self._stage.cancel("speaking_timeout")  # the provider stalled: stop it and clear the browser
+        self._fire(Event.PLAYBACK_ENDED, "safety_timeout")
+
+    # ---- playback truth: what the browser reports ----
+    def _on_playback_started(self) -> None:
+        self._browser_playing = True
+        self._pb_started = True
+        self._disarm("settle")  # more audio is playing: not finished after all
+
+    def _on_playback_ended(self) -> None:
+        self._browser_playing = False
+        self._maybe_playback_complete("browser_playback_ended")
+
+    def _maybe_playback_complete(self, why: str) -> None:
+        """Leave SPEAKING only when every audio frame was sent AND the browser says its queue drained.
+        (The queue also drains briefly between sentences; that alone must not end SPEAKING.)"""
+        if self.machine.state != CState.SPEAKING or not (self._tts_done and self._pb_started) or self._browser_playing:
+            return
+        # Wait a moment: a late frame may have restarted playback while this message was in flight.
+        self._arm("settle", self.settings.playback_settle_ms / 1000, self._complete_playback, why)
+
+    def _complete_playback(self, why: str) -> None:
+        self._timers.pop("settle", None)
+        if self.machine.state == CState.SPEAKING and self._tts_done and not self._browser_playing:
+            self._fire(Event.PLAYBACK_ENDED, why)
+
+    def _on_tts_outcome(self, outcome: str) -> None:
+        """TTS stage: the current answer has no more audio coming (sync callback)."""
+        if outcome == "cancelled":
+            return  # the session itself cancelled it; the state already moved
+        if self.machine.state == CState.THINKING:  # nothing was ever audible: back to listening
+            self._fire(Event.TTS_FINISHED, outcome)
+        elif self.machine.state == CState.SPEAKING:
+            self._tts_done = True
+            self._fire(Event.TTS_FINISHED, outcome)  # stays SPEAKING until the browser has played it
+            self._maybe_playback_complete("tts_finished")
+
+    async def _on_first_audio(self) -> None:
+        self._fire(Event.FIRST_AUDIO_READY, "first_audio_sent")
+
+    # ---- supervision ----
+    def _supervise(self, name: str, factory, restartable: bool = True) -> asyncio.Task:
+        return asyncio.create_task(self._guard(name, factory, restartable), name=f"{name}-{self.session_id}")
+
+    async def _guard(self, name: str, factory, restartable: bool) -> None:
+        """Run a stage loop; if it crashes, log it, go to the safe state, tell the browser, restart it (bounded)."""
+        while True:
+            try:
+                await factory()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if self._closed:
+                    return
+                log.exception("stage_crashed", extra={"stage": name})
+                await self._on_stage_crash(name)
+                n = self._restarts[name] = self._restarts.get(name, 0) + 1
+                if not restartable or n > self.settings.stage_max_restarts:
+                    log.error("stage_gave_up", extra={"stage": name, "restarts": n - 1})
+                    return
+                log.warning("stage_restarted", extra={"stage": name, "attempt": n})
+
+    async def _on_stage_crash(self, name: str) -> None:
+        if name == "stt":
+            self._stt_dead = True
+        self._fire(Event.ERROR, f"{name}_crashed")  # -> LISTENING, the safe state
+        if self._stage is not None and name != "tts":
+            self._stage.cancel("stage_crash")  # never leave half an answer playing
+        with contextlib.suppress(Exception):
+            await self._send_text(Error(
+                code="stage_failed", message=f"The {name} part of the agent had a problem; trying to carry on."
+            ).model_dump_json())
 
     @staticmethod
     async def _cancel(task: asyncio.Task | None) -> None:
@@ -284,6 +492,12 @@ class Session:
             return
         if isinstance(msg, Ping):
             await self._send_text(Pong().model_dump_json())
+        elif isinstance(msg, PlaybackStarted):
+            log.info("browser_playback_started")
+            self._on_playback_started()
+        elif isinstance(msg, PlaybackEnded):
+            log.info("browser_playback_ended")
+            self._on_playback_ended()
         else:
             log.debug("ignored_control_message", extra={"msg_type": msg.type})
 
@@ -309,9 +523,8 @@ class Session:
             log.info("audio_loop_stopped_socket_closed")
         except Exception:
             if self.ws.client_state == WebSocketState.CONNECTED:
-                log.exception("audio_loop_crashed")  # a real bug: make it loud
-            else:  # Starlette raises RuntimeError when sending on a socket that just closed
-                log.info("audio_loop_stopped_socket_closed")
+                raise  # a real bug: the supervisor logs it, tells the browser and restarts the loop
+            log.info("audio_loop_stopped_socket_closed")  # Starlette raises RuntimeError when sending on a closed socket
 
     async def _on_vad_event(self, ev: VadEvent) -> None:
         fields = {"onset_ms": round(ev.t_ms), "detected_ms": round(ev.detected_ms)}
@@ -320,16 +533,18 @@ class Session:
             log.info("speech_start", extra={**fields, "buffered_ms": len(backlog) // BYTES_PER_MS})
             await self._send_text(Vad(speaking=True).model_dump_json())
             if self._llm is not None:
-                if self._stage is not None and self._stage.is_speaking():
+                if self.machine.state == CState.SPEAKING:
                     # No barge-in yet (Phase 9): the agent would hear itself. Ignore this speech.
+                    self._fire(Event.SPEECH_START, "ignored_barge_in_off")
                     log.info("ignored_while_speaking", extra={"what": "speech_start"})
-                    self._ignore_turn = True
                 else:
                     self._cancel_llm_for_new_speech()  # the user is talking again: drop the pending answer
                     if self._stage is not None:
                         self._stage.cancel("new_speech")  # text already sent to TTS, no audio yet
-                    await self._send_state("listening")
+                    self._fire(Event.SPEECH_START, "user_speaking")
             if self._stt is not None:
+                if not self._turn.active:
+                    self._turn_started_ms = _now_ms()  # a new burst begins (a merged one keeps its first start)
                 if self._gate.on_speech_start(self._audio_ms):
                     await self._stt_send(backlog)  # gate was closed: start with the pre-roll
                 self._dispatch_turn(self._turn.on_speech_start(_now_ms()))
@@ -403,12 +618,12 @@ class Session:
     def _dispatch_turn(self, events: list[TurnEvent]) -> None:
         for ev in events:
             if isinstance(ev, TurnEnd):
-                self._turn_q.put_nowait(ev)
+                self._turn_q.put_nowait((ev, self._turn_started_ms))
             elif isinstance(ev, LateTranscript):
                 log.warning("late_transcript_dropped", extra={"chars": len(ev.text)})
             elif isinstance(ev, EmptyTurn):
-                if self._ignore_turn:  # speech that began while the agent was speaking: nothing to resume
-                    self._ignore_turn = False
+                if self._began_while_speaking(self._turn_started_ms):  # nothing to resume
+                    pass
                 else:
                     # The interruption turned out to be noise: answer the cancelled question after all.
                     self._begin_llm_turn("")
@@ -428,7 +643,7 @@ class Session:
     async def _turn_loop(self) -> None:
         """Consumes finished turns. Phase 5 replaces the body with the LLM call."""
         while True:
-            turn = await self._turn_q.get()
+            turn, started_ms = await self._turn_q.get()
             extra = {
                 "turn": turn.turn_index, "reason": turn.reason,
                 "speech_end_to_final_ms": round(turn.speech_end_to_final_ms),
@@ -436,12 +651,18 @@ class Session:
             if self.settings.log_transcripts:
                 extra["text"] = turn.text
             log.info("turn_end", extra=extra)
-            if self._ignore_turn or (self._stage is not None and self._stage.is_speaking()):
+            if self._began_while_speaking(started_ms):
                 # the agent's own voice (or the user talking over it): do not start a new answer from it
+                if self.machine.state == CState.SPEAKING:
+                    self._fire(Event.TURN_END, "ignored_barge_in_off")
                 log.info("ignored_while_speaking", extra={"what": "turn", "chars": len(turn.text)})
-                self._ignore_turn = False
                 continue
             self._begin_llm_turn(turn.text)
+
+    def _began_while_speaking(self, started_ms: float) -> bool:
+        """Did this speech burst start while the agent was speaking? (State-derived: no separate flag.)"""
+        return self._llm is not None and (
+            self.machine.state == CState.SPEAKING or self.machine.was_speaking_at(started_ms))
 
     # ---- LLM stage ----
     async def _send_state(self, state: str) -> None:
@@ -471,6 +692,9 @@ class Session:
         an empty `new_text` resumes that cancelled question on its own."""
         if self._llm is None or self._closed:
             return
+        if self.machine.state == CState.SPEAKING:
+            log.info("ignored_while_speaking", extra={"what": "begin_turn"})
+            return
         self._cancel_llm_for_new_speech()  # defensive: never run two answers at once
         self._turn_end_ms = _now_ms()
         text = new_text.strip()
@@ -483,7 +707,18 @@ class Session:
             return
         if merged:
             log.info("turn_merged", extra={"chars": len(text)})
-        self._llm_task = asyncio.create_task(self._run_llm_turn(text), name=f"llm-{self.session_id}")
+        self._fire(Event.TURN_END, "answer_started")
+        self._llm_task = asyncio.create_task(self._llm_main(text), name=f"llm-{self.session_id}")
+
+    async def _llm_main(self, text: str) -> None:
+        """Supervisor for one answer: a crash here must not take the session down."""
+        try:
+            await self._run_llm_turn(text)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("stage_crashed", extra={"stage": "llm"})
+            await self._on_stage_crash("llm")
 
     async def _run_llm_turn(self, text: str) -> None:
         cap = self.settings.llm_max_calls_per_session
@@ -503,10 +738,10 @@ class Session:
         self._discard_chunks()  # nothing from a previous answer may reach the TTS stage
         self._answer_id += 1
         aid = self._answer_id
+        self._tts_done = self._pb_started = self._browser_playing = False  # playback truth is per answer
         if self._stage is not None:
             self._stage.begin_answer(aid, self._turn_end_ms)
         timing = {"first_delta_ms": None, "count": 0, "answer_id": aid}
-        await self._send_state("thinking")
         try:
             async for delta in self._llm.stream(self._system_prompt, history, stats):
                 if timing["first_delta_ms"] is None:
@@ -536,8 +771,8 @@ class Session:
             await self._send_assistant(answer, final=True)
             if self.settings.log_transcripts:
                 log.info("assistant_reply", extra={"text": answer})
-        if self._stage is None:  # with TTS the stage sends `speaking`, then `listening` when playback ends
-            await self._send_state("listening")
+        if self._stage is None and self.machine.state == CState.THINKING:
+            self._fire(Event.TTS_FINISHED, "text_only")  # with TTS, the stage / browser end the answer instead
 
     # ---- chunker stage ----
     def _emit_chunks(self, texts: list[str], timing: dict) -> None:
@@ -581,10 +816,25 @@ class Session:
             self._tts_factory(),
             send_audio=self._send_bytes,
             send_text=self._send_text,
-            on_speaking=lambda: self._send_state("speaking"),
-            on_listening=lambda: self._send_state("listening"),
+            on_speaking=self._on_first_audio,
+            on_listening=self._noop,  # the browser's playback_ended (or the safety timer) ends SPEAKING now
             max_chars=self.settings.tts_max_chars_per_session,
+            on_finished=self._on_tts_outcome,
         )
         await stage.start()  # pre-connects the TTS socket while the user is still silent
         self._stage = stage
+        if stage._loop_task is not None:
+            stage._loop_task.add_done_callback(self._on_tts_loop_done)
         await self._send_text(AudioFormat(sample_rate=stage.sample_rate).model_dump_json())
+
+    @staticmethod
+    async def _noop() -> None:
+        return None
+
+    def _on_tts_loop_done(self, task: asyncio.Task) -> None:
+        """The TTS event loop only ends when the provider is closed. If that happens while the session is
+        alive, the voice is gone: say so, go to the safe state, and carry on with text."""
+        if self._closed or task.cancelled():
+            return
+        log.error("stage_crashed", extra={"stage": "tts", "detail": repr(task.exception()) if task.exception() else "ended"})
+        self._spawn(self._on_stage_crash("tts"), "tts-crash")

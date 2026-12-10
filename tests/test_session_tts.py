@@ -14,7 +14,9 @@ from tests.test_session_stt import FRAMES, FakeModel, FakeSTT, Records
 
 def make(llm, tts, settings_kw=None):
     FakeSTT.instances.clear()
-    s = Settings(_env_file=None, ws_idle_timeout_s=10, **(settings_kw or {}))
+    # these test browsers send no playback_ended: the safety timeout (estimated end + margin) ends SPEAKING
+    kw = {"speaking_margin_ms": 300, **(settings_kw or {})}
+    s = Settings(_env_file=None, ws_idle_timeout_s=10, **kw)
     app = create_app(s, vad_model=FakeModel(), stt_factory=lambda: FakeSTT(), llm=llm, tts_factory=lambda: tts)
     rec = Records()
     logging.getLogger().addHandler(rec)
@@ -69,7 +71,7 @@ def test_full_loop_audio_format_states_audio_and_metrics():
         speak(ws)
         b.pump(lambda: b.states()[-2:] == ["speaking", "listening"])
     assert {"type": "audio_format", "sample_rate": 24000, "encoding": "pcm_s16le", "channels": 1} in b.msgs
-    assert b.states() == ["listening", "listening", "thinking", "speaking", "listening"]  # connect, user speaks, ...
+    assert b.states() == ["listening", "thinking", "speaking", "listening"]  # a state message per real change
     assert tts.spoken == ["Hello there, my friend.", "How are you?"] and tts.ended == 1
     assert [a.decode().split()[0] for a in b.audio] == ["Hello", "How"]  # binary frames, in order
     final = [m for m in b.msgs if m["type"] == "transcript" and m.get("role") == "assistant" and m["final"]]

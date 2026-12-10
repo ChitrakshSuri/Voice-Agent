@@ -199,3 +199,69 @@ The live test saves `tests/output/hinglish_kaustubh_24000.wav`: **listen to it**
 
 The browser client now has its own container (`web`, nginx, `frontend/`). Open <http://localhost:3000>.
 nginx serves `client/` and forwards `/ws` and `/health` to the backend container, so the browser talks to one origin and the client needs no CORS or hard-coded backend URL. The backend (<http://localhost:8001>) serves no web page, only `/health` and `/ws`. Change the port with `WEB_PORT`. The UI is a call screen: a voice orb that shows who is talking, one big button, and live captions as a chat.
+
+## Phase 8: conversation state machine
+
+`app/pipeline/conversation_state.py` is the single source of truth for what the agent is doing. The old ad-hoc flags (`ignored_while_speaking`, "is the TTS still playing?") are now state checks. Pure logic, one table, every transition logged.
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> LISTENING: start
+    LISTENING --> LISTENING: speech_start
+    LISTENING --> THINKING: turn_end
+    THINKING --> LISTENING: speech_start (cancel + merge)
+    THINKING --> THINKING: turn_end (restart merged answer)
+    THINKING --> SPEAKING: first_audio_ready
+    THINKING --> LISTENING: tts_finished (no audio / text only)
+    SPEAKING --> SPEAKING: speech_start, turn_end (ignored, barge-in off)
+    SPEAKING --> SPEAKING: tts_finished (all sent, still playing)
+    SPEAKING --> LISTENING: playback_ended
+    SPEAKING --> INTERRUPTED: user_barge_in (only if BARGE_IN_ENABLED, Phase 9)
+    INTERRUPTED --> LISTENING: playback_ended
+    INTERRUPTED --> THINKING: turn_end
+    LISTENING --> CLOSED: disconnect
+    THINKING --> CLOSED: disconnect
+    SPEAKING --> CLOSED: disconnect
+```
+
+| State | Event | New state | Meaning |
+|---|---|---|---|
+| IDLE | start | LISTENING | pipeline is up |
+| LISTENING | speech_start | LISTENING | the user began talking |
+| LISTENING | turn_end | THINKING | the user finished; the answer starts |
+| THINKING | speech_start | LISTENING | user talks again: answer cancelled, question merged into the next turn |
+| THINKING | turn_end | THINKING | resumed / merged question restarts the answer |
+| THINKING | first_audio_ready | SPEAKING | first audio frame sent to the browser |
+| THINKING | tts_finished | LISTENING | answer ended with no audio (text only, TTS failed) |
+| SPEAKING | speech_start, turn_end | SPEAKING | ignored: the agent would hear itself (barge-in is Phase 9) |
+| SPEAKING | tts_finished | SPEAKING | the server has sent everything; the browser is still playing it |
+| SPEAKING | playback_ended | LISTENING | the browser finished playing (or the safety timeout fired) |
+| SPEAKING | user_barge_in | INTERRUPTED | only with `BARGE_IN_ENABLED=true`; otherwise an illegal event |
+| INTERRUPTED | playback_ended / turn_end | LISTENING / THINKING | |
+| LISTENING, THINKING | error | LISTENING | a stage crashed: safe state |
+| SPEAKING, INTERRUPTED | error | LISTENING | same, and the audio is cleared |
+| any (except CLOSED) | disconnect | CLOSED | |
+
+Anything not in the table is an **illegal transition**: logged as `illegal_transition` (state, trigger, reason, context) and ignored, never raised. The Session only fires the events above; `start` is the one event added to your list, to leave IDLE.
+
+**Playback truth.** The server knows when it has finished *sending* audio; the browser is still playing it. The browser sends `{"type":"playback_started"}` and `{"type":"playback_ended"}` when its player queue becomes non-empty / drains. SPEAKING ends only when all audio was sent **and** the browser reported it drained (after a short `PLAYBACK_SETTLE_MS` wait, so a late frame can restart playback). A drain between two sentences does not end SPEAKING because the server has not finished sending yet. If a message is lost, a safety timer ends SPEAKING at the estimated end of the audio sent + `SPEAKING_MARGIN_MS`.
+
+**Supervision.** Every pipeline loop (audio, STT, turns, chunks, TTS events, each LLM answer) runs under a supervisor: a crash is logged (`stage_crashed`), the machine goes to LISTENING, the browser gets `error` with code `stage_failed`, and the loop is restarted up to `STAGE_MAX_RESTARTS` times (STT is not restarted: it is marked dead and the session carries on). Shutdown cancels producers before consumers (audio, STT, turns, LLM, chunks, TTS), each step isolated, and always logs `session_closed` with `state_totals_ms`.
+
+**Timeouts** (config): `THINKING_TIMEOUT_S` (15) without first audio: the LLM is cancelled and the spoken fallback line is said. SPEAKING is capped by the audio duration + `SPEAKING_MARGIN_MS`. LISTENING can last forever but logs `listening_long_silence` once after `LISTENING_IDLE_LOG_S`.
+
+**Log lines.** `state_transition` carries `from`, `to`, `trigger` (the event; the JSON key `event` is already the log line's own name), `reason`, `changed`, `ms_in_prev_state`. One full turn:
+
+```
+state_transition  idle      -> listening  trigger=start             reason=session_started
+state_transition  listening -> listening  trigger=speech_start      reason=user_speaking
+state_transition  listening -> thinking   trigger=turn_end          reason=answer_started
+state_transition  thinking  -> speaking   trigger=first_audio_ready reason=first_audio_sent   ms_in_prev_state=2.0
+state_transition  speaking  -> speaking   trigger=tts_finished      reason=completed
+state_transition  speaking  -> listening  trigger=playback_ended    reason=browser_playback_ended  ms_in_prev_state=382.2
+state_transition  listening -> closed     trigger=disconnect        reason=session_closing
+session_closed    state_totals_ms={idle: 11.9, listening: 100.1, thinking: 2.0, speaking: 382.2} illegal_transitions=0
+```
+
+Tests: `tests/test_conversation_state.py` (every legal transition, every illegal pair, barge-in gating, logging, timing) and `tests/test_session_states.py` (playback truth, lost `playback_ended`, races, disconnect in each state, a crash in each stage, THINKING timeout).

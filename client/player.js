@@ -14,6 +14,8 @@ export class PcmPlayer {
     this.nextTime = 0; // when the next chunk should start (ctx.currentTime clock)
     this.sources = new Set(); // scheduled or playing, so flush() can stop them
     this.carry = null; // leftover odd byte when a chunk splits a 2-byte sample
+    this.onPlaybackStart = null; // called when the queue goes empty -> non-empty (audio becomes audible)
+    this.onPlaybackEnd = null; // called when the queue drains (everything received has been played)
     this.output = ctx.createGain();
     this.output.connect(ctx.destination);
   }
@@ -44,12 +46,14 @@ export class PcmPlayer {
     const samples = buffer.getChannelData(0);
     for (let i = 0; i < count; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
 
+    const wasEmpty = this.sources.size === 0;
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.connect(this.output);
     src.onended = () => {
       this.sources.delete(src);
       src.disconnect();
+      if (this.sources.size === 0 && this.onPlaybackEnd) this.onPlaybackEnd();
     };
 
     const now = this.ctx.currentTime;
@@ -57,10 +61,12 @@ export class PcmPlayer {
     src.start(this.nextTime);
     this.nextTime += buffer.duration;
     this.sources.add(src);
+    if (wasEmpty && this.onPlaybackStart) this.onPlaybackStart();
   }
 
   /** Stop everything immediately (barge-in). */
   flush() {
+    const wasPlaying = this.sources.size > 0;
     for (const src of this.sources) {
       src.onended = null;
       try { src.stop(); } catch { /* already stopped */ }
@@ -69,6 +75,7 @@ export class PcmPlayer {
     this.sources.clear();
     this.nextTime = 0;
     this.carry = null;
+    if (wasPlaying && this.onPlaybackEnd) this.onPlaybackEnd();
   }
 
   /** Seconds of audio still queued. */

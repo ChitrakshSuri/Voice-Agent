@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     tts_first_audio_timeout_s: float = 6.0  # no audio this long after the text was sent = TTS failed
     tts_max_reconnects: int = 5
 
+    # --- Conversation state machine (Phase 8) ---
+    barge_in_enabled: bool = False  # Phase 9. While false, user speech during SPEAKING is ignored
+    thinking_timeout_s: float = 15.0  # no first audio this long after the turn ended -> spoken fallback line
+    speaking_margin_ms: float = 3000  # SPEAKING ends at most this long after the estimated end of the audio sent
+    playback_settle_ms: float = 120  # wait this long after "all played" before leaving SPEAKING (late frames)
+    listening_idle_log_s: float = 60  # log (once) when LISTENING has gone this long without speech
+    stage_max_restarts: int = 3  # a crashed pipeline loop is restarted this many times, then given up
+
     # Echo the user's mic audio back (Phase 1 debugging aid). The same player now plays the agent's voice.
     echo_enabled: bool = False
 

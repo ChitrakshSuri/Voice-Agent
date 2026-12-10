@@ -157,3 +157,6 @@ body.home .orb { background: var(--orange); }
 .steps { list-style: none; display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; padding: 0; margin: 18px 0 0; }
 .steps li { background: var(--card); border: 2px solid var(--ink); border-radius: 12px; padding: 8px 14px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
 .steps b { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--yellow); border: 2px solid var(--ink); font-size: .8rem; }
+
+body[data-agent="interrupted"] .orb { background: var(--pink); }
+body[data-agent="interrupted"] .status-value { background: var(--pink); }

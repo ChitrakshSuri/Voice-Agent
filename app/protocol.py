@@ -19,7 +19,7 @@ class Pong(BaseModel):
 class State(BaseModel):
     """Server tells the browser what the agent is doing (used for the UI)."""
     type: Literal["state"] = "state"
-    state: Literal["idle", "listening", "thinking", "speaking"]
+    state: Literal["idle", "listening", "thinking", "speaking", "interrupted"]
 
 
 class Transcript(BaseModel):
@@ -55,8 +55,19 @@ class AudioFormat(BaseModel):
     channels: int = 1
 
 
+class PlaybackStarted(BaseModel):
+    """Browser -> server: the player's queue just became non-empty (audio is audible)."""
+    type: Literal["playback_started"] = "playback_started"
+
+
+class PlaybackEnded(BaseModel):
+    """Browser -> server: the player's queue just drained (everything received was played)."""
+    type: Literal["playback_ended"] = "playback_ended"
+
+
 ControlMessage = Annotated[
-    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error], Field(discriminator="type")
+    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error, PlaybackStarted, PlaybackEnded],
+    Field(discriminator="type"),
 ]
 _adapter: TypeAdapter = TypeAdapter(ControlMessage)
 

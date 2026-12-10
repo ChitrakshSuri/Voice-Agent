@@ -54,11 +54,13 @@ class TTSStage:
         on_speaking: Callable[[], Awaitable[None]],
         on_listening: Callable[[], Awaitable[None]],
         max_chars: int = 0,
+        on_finished: Callable[[str], None] | None = None,
     ) -> None:
         self.tts = tts
         self._send_audio, self._send_text = send_audio, send_text
         self._on_speaking, self._on_listening = on_speaking, on_listening
         self.max_chars = max_chars  # 0 = unlimited
+        self._on_finished = on_finished  # sync; outcome: completed | no_audio | tts_failed | cancelled
         self.answer_id = 0
         self._cur: AnswerMetrics | None = None
         self._play_end_ms = 0.0  # estimated moment the browser finishes playing what it has queued
@@ -160,6 +162,11 @@ class TTSStage:
 
     # ---- state the session reads ----
     @property
+    def playback_end_ms(self) -> float:
+        """Estimated moment (monotonic ms) the browser finishes playing the audio sent so far."""
+        return self._play_end_ms
+
+    @property
     def in_flight(self) -> bool:
         """An answer exists whose audio has not started (synthesizing) or has not finished."""
         return self._cur is not None and not self._cur.finished
@@ -243,6 +250,11 @@ class TTSStage:
             "audio_s": round(m.audio_bytes / 2 / self.tts.sample_rate, 2),
             "tts_chars": m.chars, "chunks": m.chunks,
         })
+        if self._on_finished is not None:
+            try:
+                self._on_finished(outcome)
+            except Exception:
+                log.exception("on_finished_failed")
         if schedule_listening:
             # `listening` when the browser has (estimated) finished playing: audio is queued there
             delay_s = max(0.0, self._play_end_ms - _now_ms()) / 1000

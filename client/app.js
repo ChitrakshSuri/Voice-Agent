@@ -19,7 +19,7 @@ const ui = {
   rtt: $('rtt'), stats: $('stats'), transcript: $('transcript'), vad: $('vad'),
 };
 const stars = [...document.querySelectorAll('#stars .bar')]; // the mic level, as a row of bars
-const STATE_LABEL = { idle: 'ready', listening: 'listening', thinking: 'thinking', speaking: 'speaking' };
+const STATE_LABEL = { idle: 'ready', listening: 'listening', thinking: 'thinking', speaking: 'speaking', interrupted: 'interrupted' };
 const root = document.documentElement;
 const setPage = (key, value) => { document.body.dataset[key] = value; }; // the page look is driven by data attributes
 
@@ -213,6 +213,10 @@ async function start() {
     await me.ctx.audioWorklet.addModule('audio-worklet.js');
 
     me.player = new PcmPlayer(me.ctx, { sampleRate: 16000 });
+    // Tell the server what is audible: it leaves its SPEAKING state only after the browser has really finished.
+    const report = (type) => { if (s === me && me.ws && me.ws.readyState === WebSocket.OPEN) me.ws.send(JSON.stringify({ type })); };
+    me.player.onPlaybackStart = () => report('playback_started');
+    me.player.onPlaybackEnd = () => report('playback_ended');
     me.node = new AudioWorkletNode(me.ctx, 'mic-processor', { numberOfOutputs: 1, outputChannelCount: [1] });
     me.node.port.onmessage = (ev) => onMicFrame(me, ev.data);
     const source = me.ctx.createMediaStreamSource(me.stream);

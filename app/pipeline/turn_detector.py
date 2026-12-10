@@ -53,6 +53,11 @@ class TurnDetector:
         self._interim = ""
 
     @property
+    def active(self) -> bool:
+        """A turn has begun (the user started speaking) and has not ended yet."""
+        return self._active
+
+    @property
     def deadline_ms(self) -> float | None:
         """When tick() should next be called (timeout fallback), or None if nothing is pending."""
         if self._active and not self._speaking and self._speech_end_at is not None:
