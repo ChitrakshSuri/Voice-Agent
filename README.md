@@ -149,7 +149,7 @@ Test: `docker compose run --rm app pytest -q tests/test_chunker.py tests/test_se
 ## Phase 7: Text-to-speech (Smallest AI Lightning) and the full loop
 
 The whole loop now runs: **mic -> VAD -> Deepgram -> Claude -> sentence chunker -> Smallest TTS -> speaker**.
-**Use headphones**: until proper barge-in (Phase 9) the agent ignores you while it speaks, so it must not hear itself.
+**Use headphones**: you can interrupt the agent (Phase 9), and without headphones it may hear itself and cut itself off.
 
 **Docs used** (read 2026-12-08): docs.smallest.ai streaming + API reference + model card for `lightning_v3.1_pro`
 (`lightning_v3.1` was retired 2026-11-30). The docs disagree with each other in places (latency 100 vs 200 ms, language
@@ -192,7 +192,7 @@ docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest -q -s tests/test_tts_live
 ```
 The live test saves `tests/output/hinglish_kaustubh_24000.wav`: **listen to it** to judge the voice and sample rate (try `TTS_SAMPLE_RATE=16000` or `44100` to compare).
 
-**In the browser (headphones on):** `docker compose up`, open http://localhost:8001, Start, say something. You should see `You:` fill in, the state go **thinking -> speaking -> listening**, the `Agent:` text grow, and **hear the reply starting about 1-1.5 s after you stop talking**. Talk while it speaks: it keeps going and ignores you (barge-in comes in Phase 9). Talk right after you stop and before it starts: the pending answer is dropped.
+**In the browser (headphones on):** `docker compose up`, open http://localhost:8001, Start, say something. You should see `You:` fill in, the state go **thinking -> speaking -> listening**, the `Agent:` text grow, and **hear the reply starting about 1-1.5 s after you stop talking**. Talk while it speaks: it stops (barge-in, Phase 9). Talk right after you stop and before it starts: the pending answer is dropped.
 
 
 ## Frontend container (port 3000)
@@ -234,10 +234,10 @@ stateDiagram-v2
 | THINKING | turn_end | THINKING | resumed / merged question restarts the answer |
 | THINKING | first_audio_ready | SPEAKING | first audio frame sent to the browser |
 | THINKING | tts_finished | LISTENING | answer ended with no audio (text only, TTS failed) |
-| SPEAKING | speech_start, turn_end | SPEAKING | ignored: the agent would hear itself (barge-in is Phase 9) |
+| SPEAKING | speech_start, turn_end | SPEAKING | speech that has not (yet) interrupted the agent: ignored. Always ignored when `BARGE_IN_ENABLED=false` |
 | SPEAKING | tts_finished | SPEAKING | the server has sent everything; the browser is still playing it |
 | SPEAKING | playback_ended | LISTENING | the browser finished playing (or the safety timeout fired) |
-| SPEAKING | user_barge_in | INTERRUPTED | only with `BARGE_IN_ENABLED=true`; otherwise an illegal event |
+| SPEAKING | user_barge_in | INTERRUPTED | sustained user speech (Phase 9); an illegal event when `BARGE_IN_ENABLED=false` |
 | INTERRUPTED | playback_ended / turn_end | LISTENING / THINKING | |
 | LISTENING, THINKING | error | LISTENING | a stage crashed: safe state |
 | SPEAKING, INTERRUPTED | error | LISTENING | same, and the audio is cleared |
@@ -265,3 +265,23 @@ session_closed    state_totals_ms={idle: 11.9, listening: 100.1, thinking: 2.0, 
 ```
 
 Tests: `tests/test_conversation_state.py` (every legal transition, every illegal pair, barge-in gating, logging, timing) and `tests/test_session_states.py` (playback truth, lost `playback_ended`, races, disconnect in each state, a crash in each stage, THINKING timeout).
+
+
+## Phase 9: barge-in
+
+You can talk over the agent. `BARGE_IN_ENABLED` (default `true`; `false` brings back "ignore speech while speaking").
+
+**Two ways to detect it, one outcome**
+1. *Server VAD:* Silero's `barge_in` event (speech sustained for `VAD_BARGE_IN_MIN_SPEECH_MS`, default 300 ms) while the state is SPEAKING.
+2. *Browser hint (fast path):* the browser measures its own mic level; if it is above -38 dBFS for 240 ms while agent audio is audible, it sends `{"type":"barge_in_hint"}` and **stops playback locally at once**. No network round trip before the agent goes quiet. The server only accepts the hint while SPEAKING (`BARGE_IN_BROWSER_HINT=false` turns the fast path off; the server tells the browser what is allowed in a `features` message).
+
+**What happens on an interruption** (`SPEAKING -> INTERRUPTED`, trigger `user_barge_in`, reason `vad` or `browser_hint`)
+- The TTS is cancelled and the browser gets `clear_audio` (it drops everything queued); the LLM stream is cancelled if it is still running; queued chunks are dropped.
+- **What the user heard** is estimated from playback time (audio plays in real time from the first frame; the answer's characters are mapped onto the audio length) and cut at a word boundary. The history keeps only that part, ending with `[interrupted by the user]`; the system prompt tells the model what the marker means (do not repeat what was heard, never say the marker). If nothing had been heard yet, the answer is dropped and the question is merged into the next turn, like cancel-and-merge.
+- The browser gets `{"type":"interrupted","heard":"..."}`: the answer bubble shows the heard part and the rest struck through and faded.
+- The user's speech is a real turn: STT already has it (the audio never stopped), and a turn that began while the agent was speaking is dropped as echo **unless** it interrupted the agent (`interrupted_since` in the state machine).
+- INTERRUPTED ends on the browser's `playback_ended` (its queue was cleared), after `INTERRUPT_CLEAR_TIMEOUT_MS`, or straight to THINKING if the user already finished (`turn_end`).
+
+**Known limits.** "Heard" is an estimate (it assumes gapless playback). Without headphones the agent's own voice can leak into the mic and interrupt it; echo cancellation is on in the browser, raise `VAD_BARGE_IN_MIN_SPEECH_MS` or set `BARGE_IN_ENABLED=false` if it happens. The browser fast path uses a plain level threshold (`HINT_DB`, `HINT_MS` in `client/app.js`).
+
+Tests: `tests/test_session_barge_in.py` (VAD and browser-hint paths, heard text in the history, interrupting a streaming answer, interrupting before anything was heard, clear timeout, disabled/not speaking, features message, interrupting twice).

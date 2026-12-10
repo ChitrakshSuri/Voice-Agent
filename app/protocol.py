@@ -65,8 +65,27 @@ class PlaybackEnded(BaseModel):
     type: Literal["playback_ended"] = "playback_ended"
 
 
+class BargeInHint(BaseModel):
+    """Browser -> server: the mic heard the user speaking over the agent's playback (and cut playback locally)."""
+    type: Literal["barge_in_hint"] = "barge_in_hint"
+
+
+class Features(BaseModel):
+    """Server -> browser: what this session supports (sent once, after audio_format)."""
+    type: Literal["features"] = "features"
+    barge_in: bool
+    browser_hint: bool = False
+
+
+class Interrupted(BaseModel):
+    """Server -> browser: the agent's last answer was cut off; `heard` is the part the user probably heard."""
+    type: Literal["interrupted"] = "interrupted"
+    heard: str
+
+
 ControlMessage = Annotated[
-    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error, PlaybackStarted, PlaybackEnded],
+    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error, PlaybackStarted, PlaybackEnded,
+          BargeInHint, Features, Interrupted],
     Field(discriminator="type"),
 ]
 _adapter: TypeAdapter = TypeAdapter(ControlMessage)

@@ -125,3 +125,15 @@ def test_was_speaking_at_knows_past_and_current_speaking_spans():
     clock.advance(300)
     assert m.was_speaking_at(start + 100) and m.was_speaking_at(start + 500)  # remembered after it ended
     assert not m.was_speaking_at(start - 50) and not m.was_speaking_at(start + 600)
+
+
+def test_interrupted_since_remembers_when_the_agent_was_interrupted():
+    clock = Clock()
+    m = ConversationMachine(barge_in_enabled=True, clock=clock)
+    m.fire(Event.START); m.fire(Event.TURN_END); m.fire(Event.FIRST_AUDIO_READY)
+    burst_start = clock() * 1000
+    clock.advance(300)
+    assert not m.interrupted_since(burst_start)
+    m.fire(Event.USER_BARGE_IN)
+    m.fire(Event.PLAYBACK_ENDED)
+    assert m.interrupted_since(burst_start) and not m.interrupted_since(clock() * 1000 + 1)

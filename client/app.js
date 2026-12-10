@@ -11,6 +11,10 @@ const TERMINAL_CLOSE = {
   4411: 'Conversation limit for this session reached. Press Start talking to begin a new session.',
 };
 const MAX_BUFFERED_BYTES = 256 * 1024; // drop mic frames rather than build a backlog
+// Instant local barge-in: loud mic audio while the agent is audible cuts playback at once, before the server confirms.
+const HINT_DB = -38;      // mic level (dBFS) that counts as "the user is talking"
+const HINT_MS = 240;      // ... for this long in a row
+const HINT_GRACE_MS = 400; // ignore the first moments of playback (start transients / echo)
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -28,7 +32,7 @@ let s = null;
 const newSession = () => ({
   active: true, ws: null, ctx: null, stream: null, node: null, player: null,
   pingTimer: null, reconnectTimer: null, attempt: 0, pingSentAt: null,
-  level: 0, muted: false, rafId: 0, framesSent: 0, framesDropped: 0, bytesIn: 0, interim: {},
+  level: 0, muted: false, hintOk: false, loudMs: 0, playingSince: 0, rafId: 0, framesSent: 0, framesDropped: 0, bytesIn: 0, interim: {},
 });
 
 // ---------- UI helpers ----------
@@ -83,12 +87,30 @@ function meterLoop() {
   s.level *= 0.85; // fast attack (set on each frame), smooth decay
   s.rafId = requestAnimationFrame(meterLoop);
 }
+function markInterrupted(heard) {
+  const lines = ui.transcript.querySelectorAll('.line.assistant');
+  const el = lines[lines.length - 1];
+  if (!el) return;
+  const body = el.lastChild;
+  const full = body.textContent;
+  if (!heard) { el.remove(); return; } // nothing was heard: the answer never happened
+  body.textContent = heard;
+  const rest = full.startsWith(heard) ? full.slice(heard.length) : '';
+  if (rest.trim()) {
+    const cut = document.createElement('span');
+    cut.className = 'cut';
+    cut.textContent = rest;
+    body.append(cut);
+  }
+  el.classList.add('interrupted');
+}
 function updateLevel(int16) {
   let sum = 0;
   for (let i = 0; i < int16.length; i++) sum += int16[i] * int16[i];
   const rms = Math.sqrt(sum / int16.length) / 32768;
   const db = 20 * Math.log10(rms || 1e-9); // dBFS
   s.level = Math.max(s.level, Math.min(1, Math.max(0, (db + 60) / 60))); // map -60..0 dB to 0..1
+  return db;
 }
 
 // ---------- WebSocket ----------
@@ -194,6 +216,12 @@ function onServerMessage(me, data) {
     case 'clear_audio':
       me.player.flush();
       break;
+    case 'features': // does this session allow interrupting the agent, and may we cut playback locally?
+      me.hintOk = msg.barge_in === true && msg.browser_hint === true;
+      break;
+    case 'interrupted': // the answer was cut off: show what the user heard, the rest faded
+      markInterrupted(typeof msg.heard === 'string' ? msg.heard : '');
+      break;
     default: // unknown type: ignore safely (forward compatibility)
   }
 }
@@ -243,10 +271,25 @@ async function start() {
   ui.toggle.disabled = false;
 }
 
+function checkBargeInHint(me, db) {
+  const p = me.player;
+  if (!me.hintOk || me.muted || !p || !p.playing) { me.loudMs = 0; me.playingSince = 0; return; }
+  const now = performance.now();
+  if (!me.playingSince) me.playingSince = now;
+  if (now - me.playingSince < HINT_GRACE_MS) return;
+  me.loudMs = db > HINT_DB ? me.loudMs + 20 : 0; // one worklet frame = 20 ms
+  if (me.loudMs >= HINT_MS) {
+    me.loudMs = 0;
+    me.ws.send(JSON.stringify({ type: 'barge_in_hint' })); // BEFORE the flush: it triggers a playback_ended
+    p.flush(); // instant: the agent goes quiet now, the server follows
+  }
+}
+
 function onMicFrame(me, buf) {
   if (s !== me) return;
   if (me.muted) buf = new ArrayBuffer(buf.byteLength); // muted: send silence, so the server's VAD/idle timers keep working
-  updateLevel(new Int16Array(buf));
+  const db = updateLevel(new Int16Array(buf));
+  checkBargeInHint(me, db);
   const ws = me.ws;
   if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_BUFFERED_BYTES) {
     ws.send(buf); // 640 bytes of PCM16

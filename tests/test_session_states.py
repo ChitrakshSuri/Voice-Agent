@@ -118,20 +118,8 @@ def test_speech_during_speaking_is_ignored_with_barge_in_off():
         assert b.last_state() == "speaking"
     t = transitions(rec)
     assert ("speaking", "speaking", "speech_start", "ignored_barge_in_off") in t
-    assert ("speaking", "speaking", "turn_end", "ignored_barge_in_off") in t
+    assert ("speaking", "speaking", "turn_end", "ignored_not_a_barge_in") in t
     assert not [x for x in t if x[1] == "interrupted"]
-
-
-def test_barge_in_flag_alone_does_not_change_phase_8_behaviour():
-    llm = FakeLLM(["First answer here."])
-    client, rec = make(llm, FakeTTS(chunk_ms=1200), {"speaking_margin_ms": 300, "barge_in_enabled": True})
-    with client.websocket_connect("/ws") as ws:
-        b = Browser(ws)
-        speak(ws)
-        b.pump(lambda: "speaking" in b.states())
-        speak(ws)
-        wait_log(b, rec, "ignored_while_speaking", n=2)
-    assert rec.find("barge_in_not_implemented") and "interrupted" not in b.states()
 
 
 # ---------- disconnect in every state ----------

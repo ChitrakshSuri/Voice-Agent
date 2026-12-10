@@ -33,7 +33,8 @@ from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, 
 from app.pipeline.vad_model import SileroModel, SileroVadStream
 from app.pipeline.vad_state import VadConfig, VadEvent, VadStateMachine
 from app.prompts import load_system_prompt
-from app.protocol import AudioFormat, Error, PlaybackEnded, PlaybackStarted, Ping, Pong, State, Transcript, Vad, parse_control
+from app.protocol import (AudioFormat, BargeInHint, Error, Features, Interrupted, PlaybackEnded, PlaybackStarted,
+                          Ping, Pong, State, Transcript, Vad, parse_control)
 from app.providers.llm_base import LLMProvider, LLMStats
 from app.providers.stt_base import STTEvent, STTProvider
 from app.providers.tts_base import TTSProvider
@@ -49,6 +50,7 @@ LLM_LIMIT_CLOSE_CODE = 4411
 
 AUDIO_QUEUE_MAX = 250  # 5 s of 20 ms frames; bounded so a stalled VAD can't eat memory
 BYTES_PER_MS = 32  # 16 kHz * 2 bytes
+INTERRUPTED_MARK = "[interrupted by the user]"  # appended to the part of an answer the user heard, in the history
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,9 @@ class Session:
         self._pb_started = False  # the browser reported playback_started for the current answer
         self._browser_playing = False  # the browser's player queue is non-empty (from its messages)
         self._turn_started_ms = 0.0  # when the user's current/last speech burst began
+        self._spoken_chunks: list[str] = []  # chunks of the current answer handed to the TTS (for "what was heard")
+        self._interrupt_heard = ""  # heard text of an interruption that cancelled a still-streaming answer
+        self._cancel_mode: str | None = None  # why the LLM task is being cancelled: "barge_in" (else new speech)
 
         # VAD stage
         self._vad_model = vad_model
@@ -162,8 +167,6 @@ class Session:
             self._llm = None  # the LLM's input is the turn detector's output
         log.info("session_started", extra={
             "vad": self._vad_model is not None, "stt": stt_on, "llm": self._llm is not None})
-        if self.settings.barge_in_enabled:
-            log.warning("barge_in_not_implemented", extra={"note": "BARGE_IN_ENABLED is set but barge-in is Phase 9; speech while speaking is still ignored"})
         if self._llm is not None:
             self._system_prompt = await asyncio.to_thread(load_system_prompt, self.settings.llm_system_prompt_path)
         if self._vad_model is not None:
@@ -259,6 +262,8 @@ class Session:
                 self._arm("listening", self.settings.listening_idle_log_s, self._on_listening_idle)
             elif res.changed and res.to_state == CState.SPEAKING:
                 self._arm_speaking_timer()
+            elif res.changed and res.to_state == CState.INTERRUPTED:
+                self._arm("interrupt", self.settings.interrupt_clear_timeout_ms / 1000, self._on_interrupt_clear_timeout)
         return res
 
     def _spawn(self, coro, name: str) -> asyncio.Task:
@@ -312,6 +317,7 @@ class Session:
         self._answer_id += 1
         aid = self._answer_id
         self._tts_done = self._pb_started = self._browser_playing = False
+        self._spoken_chunks = [text]
         await self._send_assistant(text, final=True)
         if self._stage is None:
             self._fire(Event.TTS_FINISHED, "thinking_timeout_text_only")
@@ -352,7 +358,73 @@ class Session:
 
     def _on_playback_ended(self) -> None:
         self._browser_playing = False
+        if self.machine.state == CState.INTERRUPTED:  # the browser confirms its queue was cleared
+            self._fire(Event.PLAYBACK_ENDED, "browser_cleared")
+            return
         self._maybe_playback_complete("browser_playback_ended")
+
+    def _on_interrupt_clear_timeout(self) -> None:
+        self._timers.pop("interrupt", None)
+        if self.machine.state == CState.INTERRUPTED:  # no confirmation from the browser: carry on anyway
+            self._fire(Event.PLAYBACK_ENDED, "clear_timeout")
+
+    # ---- barge-in ----
+    def _heard_text(self) -> str:
+        """The part of the current answer the user has probably heard, cut at a word boundary."""
+        if self._stage is None:
+            return ""
+        heard, sent = self._stage.heard_chars()
+        text = " ".join(self._spoken_chunks)
+        if sent <= 0 or heard <= 0:
+            return ""
+        cut = min(len(text), int(len(text) * heard / sent))
+        if cut >= len(text):
+            return text
+        head = text[:cut]
+        if not text[cut].isspace():  # mid-word: back up to the last whole word
+            head = head.rsplit(None, 1)[0] if len(head.split()) > 1 else ""
+        return head.strip()
+
+    def _try_barge_in(self, reason: str) -> bool:
+        """The user is speaking over the agent. Returns True if the agent was interrupted."""
+        if self._llm is None or self._stage is None or not self.machine.can(Event.USER_BARGE_IN):
+            return False
+        heard = self._heard_text()  # measure BEFORE cancelling: cancelling forgets the answer
+        self._fire(Event.USER_BARGE_IN, reason, heard_chars=len(heard))
+        self._interrupt_answer(heard)
+        return True
+
+    def _interrupt_answer(self, heard: str) -> None:
+        """Stop generating and speaking; keep in the history only what the user heard."""
+        task = self._llm_task
+        streaming = task is not None and not task.done() and self._inflight_text is not None
+        msgs = self._conv.messages
+        if streaming:  # the answer was still being generated: its text is not in the history yet
+            question = self._inflight_text
+            self._inflight_text = None
+            if heard:
+                self._conv.add_assistant(f"{heard} {INTERRUPTED_MARK}")
+            else:  # nothing audible: treat it like cancel-and-merge, the question is asked again with the next words
+                self._conv.discard_last_user()
+                self._merge_prefix = question
+            self._interrupt_heard = heard
+            self._cancel_mode = "barge_in"
+            task.cancel()  # its cancel handler tells the browser
+        else:  # the answer is complete and already in the history as the last assistant message
+            if msgs and msgs[-1]["role"] == "assistant":
+                if heard:
+                    msgs[-1]["content"] = f"{heard} {INTERRUPTED_MARK}"
+                else:
+                    msgs.pop()
+                    self._merge_prefix = self._conv.discard_last_user()
+            self._spawn(self._send_interrupted(heard), "interrupted-msg")
+        self._discard_chunks()
+        self._stage.cancel("barge_in")  # clear_audio to the browser + provider cancel
+        log.info("barge_in", extra={"heard_chars": len(heard), "streaming": streaming})
+
+    async def _send_interrupted(self, heard: str) -> None:
+        with contextlib.suppress(Exception):
+            await self._send_text(Interrupted(heard=heard).model_dump_json())
 
     def _maybe_playback_complete(self, why: str) -> None:
         """Leave SPEAKING only when every audio frame was sent AND the browser says its queue drained.
@@ -498,6 +570,10 @@ class Session:
         elif isinstance(msg, PlaybackEnded):
             log.info("browser_playback_ended")
             self._on_playback_ended()
+        elif isinstance(msg, BargeInHint):
+            if self.settings.barge_in_enabled and self.settings.barge_in_browser_hint:
+                if not self._try_barge_in("browser_hint"):
+                    log.info("barge_in_hint_ignored", extra={"state": self.machine.state.value})
         else:
             log.debug("ignored_control_message", extra={"msg_type": msg.type})
 
@@ -535,7 +611,9 @@ class Session:
             if self._llm is not None:
                 if self.machine.state == CState.SPEAKING:
                     # No barge-in yet (Phase 9): the agent would hear itself. Ignore this speech.
-                    self._fire(Event.SPEECH_START, "ignored_barge_in_off")
+                    # Possibly an interruption: the `barge_in` event (sustained speech) decides. Until then
+                    # it is treated as the agent's own voice and ignored.
+                    self._fire(Event.SPEECH_START, "possible_barge_in" if self.settings.barge_in_enabled else "ignored_barge_in_off")
                     log.info("ignored_while_speaking", extra={"what": "speech_start"})
                 else:
                     self._cancel_llm_for_new_speech()  # the user is talking again: drop the pending answer
@@ -549,7 +627,9 @@ class Session:
                     await self._stt_send(backlog)  # gate was closed: start with the pre-roll
                 self._dispatch_turn(self._turn.on_speech_start(_now_ms()))
         elif ev.kind == "barge_in":
-            log.info("barge_in_speech", extra=fields)  # consumed by the interruption logic later
+            log.info("barge_in_speech", extra=fields)
+            if self.settings.barge_in_enabled:
+                self._try_barge_in("vad")
         elif ev.kind == "speech_end":
             audio = self._preroll.on_speech_end()
             log.info("speech_end", extra={
@@ -654,15 +734,19 @@ class Session:
             if self._began_while_speaking(started_ms):
                 # the agent's own voice (or the user talking over it): do not start a new answer from it
                 if self.machine.state == CState.SPEAKING:
-                    self._fire(Event.TURN_END, "ignored_barge_in_off")
+                    self._fire(Event.TURN_END, "ignored_not_a_barge_in")
                 log.info("ignored_while_speaking", extra={"what": "turn", "chars": len(turn.text)})
                 continue
             self._begin_llm_turn(turn.text)
 
     def _began_while_speaking(self, started_ms: float) -> bool:
         """Did this speech burst start while the agent was speaking? (State-derived: no separate flag.)"""
-        return self._llm is not None and (
-            self.machine.state == CState.SPEAKING or self.machine.was_speaking_at(started_ms))
+        if self._llm is None:
+            return False
+        if self.machine.state == CState.SPEAKING:
+            return True
+        # It began while the agent spoke; it is an echo/noise burst unless it went on to interrupt the agent.
+        return self.machine.was_speaking_at(started_ms) and not self.machine.interrupted_since(started_ms)
 
     # ---- LLM stage ----
     async def _send_state(self, state: str) -> None:
@@ -739,6 +823,7 @@ class Session:
         self._answer_id += 1
         aid = self._answer_id
         self._tts_done = self._pb_started = self._browser_playing = False  # playback truth is per answer
+        self._spoken_chunks = []
         if self._stage is not None:
             self._stage.begin_answer(aid, self._turn_end_ms)
         timing = {"first_delta_ms": None, "count": 0, "answer_id": aid}
@@ -753,6 +838,14 @@ class Session:
                 self._emit_chunks(self._chunker.feed(delta), timing)
         except asyncio.CancelledError:
             self._discard_chunks()  # cancelled: pending text and queued chunks are dropped
+            if self._cancel_mode == "barge_in":  # the user interrupted: keep what was said, mark where it was cut
+                self._cancel_mode = None
+                heard, self._interrupt_heard = self._interrupt_heard, ""
+                with contextlib.suppress(Exception):
+                    if answer:
+                        await self._send_assistant(answer, final=True)
+                    await self._send_text(Interrupted(heard=heard).model_dump_json())
+                raise
             if self._stage is not None:
                 self._stage.cancel("llm_cancelled")
             with contextlib.suppress(Exception):
@@ -808,6 +901,8 @@ class Session:
                 extra["text"] = item.text
             log.info("chunk_ready", extra=extra)
             if self._stage is not None:
+                if item.answer_id == self._answer_id:
+                    self._spoken_chunks.append(item.text)
                 await self._stage.speak(item.answer_id, item.text)
 
     # ---- TTS stage ----
@@ -826,6 +921,10 @@ class Session:
         if stage._loop_task is not None:
             stage._loop_task.add_done_callback(self._on_tts_loop_done)
         await self._send_text(AudioFormat(sample_rate=stage.sample_rate).model_dump_json())
+        await self._send_text(Features(
+            barge_in=self.settings.barge_in_enabled,
+            browser_hint=self.settings.barge_in_enabled and self.settings.barge_in_browser_hint,
+        ).model_dump_json())
 
     @staticmethod
     async def _noop() -> None:

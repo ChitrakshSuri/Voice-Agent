@@ -21,6 +21,7 @@ from app.utils.logging import get_logger
 
 log = get_logger("tts.stage")
 
+FALLBACK_CHARS_PER_S = 15.0  # speech rate used to estimate what was heard while the TTS is still generating
 PLAYBACK_LEAD_MS = 60.0  # the browser player starts a fresh queue this long after the first chunk arrives
 SPEAKING_MARGIN_MS = 350.0  # still "speaking" this long after the estimated end of playback
 
@@ -170,6 +171,21 @@ class TTSStage:
     def in_flight(self) -> bool:
         """An answer exists whose audio has not started (synthesizing) or has not finished."""
         return self._cur is not None and not self._cur.finished
+
+    def heard_chars(self) -> tuple[int, int]:
+        """(characters of the answer the user has probably heard so far, characters sent to the TTS).
+        An ESTIMATE from wall-clock playback time: audio plays at real time from the first frame.
+        Call BEFORE cancel(): cancelling forgets the answer."""
+        m = self._cur
+        if m is None:
+            return 0, 0
+        if m.first_audio_sent_ms is None or m.audio_bytes == 0:
+            return 0, m.chars
+        audio_ms = m.audio_bytes / 2 / self.tts.sample_rate * 1000
+        played_ms = max(0.0, min(audio_ms, _now_ms() - m.first_audio_sent_ms - PLAYBACK_LEAD_MS))
+        if m.finished and not m.failed:  # all audio exists: chars per ms of THIS answer is known
+            return int(m.chars * played_ms / audio_ms), m.chars
+        return min(m.chars, int(played_ms / 1000 * FALLBACK_CHARS_PER_S)), m.chars
 
     def is_speaking(self) -> bool:
         """Audio of the current answer is being produced, or the browser is (estimated to be) still playing it."""

@@ -15,7 +15,7 @@ from tests.test_session_stt import FRAMES, FakeModel, FakeSTT, Records
 def make(llm, tts, settings_kw=None):
     FakeSTT.instances.clear()
     # these test browsers send no playback_ended: the safety timeout (estimated end + margin) ends SPEAKING
-    kw = {"speaking_margin_ms": 300, **(settings_kw or {})}
+    kw = {"speaking_margin_ms": 300, "barge_in_enabled": False, **(settings_kw or {})}  # barge-in has its own tests
     s = Settings(_env_file=None, ws_idle_timeout_s=10, **kw)
     app = create_app(s, vad_model=FakeModel(), stt_factory=lambda: FakeSTT(), llm=llm, tts_factory=lambda: tts)
     rec = Records()

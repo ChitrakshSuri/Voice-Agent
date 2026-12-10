@@ -78,6 +78,11 @@ export class PcmPlayer {
     if (wasPlaying && this.onPlaybackEnd) this.onPlaybackEnd();
   }
 
+  /** True while audio is audible or queued. */
+  get playing() {
+    return this.sources.size > 0;
+  }
+
   /** Seconds of audio still queued. */
   get queuedSeconds() {
     return Math.max(0, this.nextTime - this.ctx.currentTime);

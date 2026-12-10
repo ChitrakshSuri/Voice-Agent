@@ -160,3 +160,6 @@ body.home .orb { background: var(--orange); }
 
 body[data-agent="interrupted"] .orb { background: var(--pink); }
 body[data-agent="interrupted"] .status-value { background: var(--pink); }
+
+.line .cut { opacity: .4; text-decoration: line-through; }
+.line.interrupted { border-style: dashed; }

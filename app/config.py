@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     vad_deactivation_threshold: float = 0.35  # lower bar to KEEP counting (hysteresis)
     vad_min_speech_ms: float = 150  # ignore blips shorter than this
     vad_min_silence_ms: float = 500  # end-of-turn silence
-    vad_barge_in_min_speech_ms: float = 200  # speech length that counts as an interruption
+    vad_barge_in_min_speech_ms: float = 300  # speech length that counts as an interruption (longer = fewer false ones)
     vad_preroll_ms: float = 300  # audio kept from before speech_start
     vad_slow_inference_ms: float = 10.0  # warn if one chunk takes longer than this
     vad_inference_in_thread: bool = False  # True: run ONNX in a worker thread (many sessions)
@@ -79,7 +79,9 @@ class Settings(BaseSettings):
     tts_max_reconnects: int = 5
 
     # --- Conversation state machine (Phase 8) ---
-    barge_in_enabled: bool = False  # Phase 9. While false, user speech during SPEAKING is ignored
+    barge_in_enabled: bool = True  # user speech over the agent interrupts it. False: speech while SPEAKING is ignored
+    barge_in_browser_hint: bool = True  # the browser may report loud mic audio while it plays, to cut playback instantly
+    interrupt_clear_timeout_ms: float = 300  # INTERRUPTED -> LISTENING at most this long after the audio was cleared
     thinking_timeout_s: float = 15.0  # no first audio this long after the turn ended -> spoken fallback line
     speaking_margin_ms: float = 3000  # SPEAKING ends at most this long after the estimated end of the audio sent
     playback_settle_ms: float = 120  # wait this long after "all played" before leaving SPEAKING (late frames)

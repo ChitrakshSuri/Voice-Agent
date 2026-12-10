@@ -120,6 +120,7 @@ class ConversationMachine:
     def __post_init__(self) -> None:
         self._entered = self.clock()
         self._speaking_spans: list[list[float | None]] = []  # [start_ms, end_ms|None] of SPEAKING
+        self._interrupt_times: list[float] = []  # ms at which the machine entered INTERRUPTED
 
     # ---- queries ----
     def can(self, event: Event) -> bool:
@@ -136,6 +137,11 @@ class ConversationMachine:
             if start <= t_ms and (end is None or t_ms <= end):
                 return True
         return False
+
+    def interrupted_since(self, t_ms: float) -> bool:
+        """Did the agent get interrupted at or after `t_ms`? A speech burst that began while the agent was
+        speaking and then interrupted it is a real turn, not an echo."""
+        return any(t >= t_ms for t in self._interrupt_times)
 
     def totals(self) -> dict[str, float]:
         """Time spent per state in ms, including the state we are in right now."""
@@ -165,6 +171,8 @@ class ConversationMachine:
             self.totals_ms[old.value] = self.totals_ms.get(old.value, 0.0) + in_prev_ms
             self._entered = now
             self.state = new
+            if new == State.INTERRUPTED:
+                self._interrupt_times = (self._interrupt_times + [now * 1000])[-20:]
             if new == State.SPEAKING:
                 self._speaking_spans.append([now * 1000, None])
             elif old == State.SPEAKING and self._speaking_spans:
