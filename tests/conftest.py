@@ -28,3 +28,9 @@ def _no_real_llm_in_offline_tests(request, monkeypatch):
 def _no_metrics_db_in_tests(monkeypatch):
     """Tests must not write a SQLite file into the repo. The store tests build their own TurnStore."""
     monkeypatch.setenv("METRICS_DB_PATH", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_knowledge_database_unless_asked(monkeypatch):
+    """The container's DATABASE_URL must not leak into offline tests: knowledge tests pass database_url explicitly."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)

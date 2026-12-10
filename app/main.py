@@ -1,4 +1,5 @@
 """FastAPI entry point. Run with: uvicorn app.main:app --reload"""
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Callable
 
@@ -8,6 +9,8 @@ from fastapi.responses import PlainTextResponse
 from app.config import Settings, get_settings
 from app.observability import MetricsHub, set_hub
 from app.observability.metrics import STATUSES
+from app.knowledge.api import make_router as make_knowledge_router
+from app.knowledge.runtime import build_knowledge
 from app.pipeline.vad_model import SileroModel
 from app.providers.llm_base import LLMProvider
 from app.providers.llm_claude import ClaudeConfig, ClaudeLLM
@@ -53,6 +56,7 @@ def create_app(
         else:
             log.warning("tts_disabled", extra={"reason": "SMALLEST_API_KEY is not set"})
 
+    knowledge = build_knowledge(settings)  # None unless DATABASE_URL is set: the agent then works exactly as before
     hub = MetricsHub(settings)
     set_hub(hub)  # providers report connection problems through the process-wide hub
 
@@ -66,12 +70,27 @@ def create_app(
             from app.prompts import load_system_prompt
             load_system_prompt(settings.llm_system_prompt_path)  # fail fast if the file is missing
         await hub.ensure_started()  # opens the SQLite store (a failure only disables persistence)
+        warm = None
+        if knowledge is not None:
+            async def _warm() -> None:  # connect + migrate now so the first visitor does not pay for it
+                try:
+                    await knowledge[1].pool()
+                except ConnectionError:
+                    pass  # lazily retried on use; the voice agent works without it
+            warm = asyncio.create_task(_warm(), name="knowledge-warmup")
         yield
+        if warm is not None:
+            warm.cancel()
+            await asyncio.gather(warm, return_exceptions=True)
         await hub.close()  # flushes queued turn records
+        if knowledge is not None:
+            await knowledge[1].close()
 
     app = FastAPI(title="Voice Agent", lifespan=lifespan)
     app.state.vad_model = vad_model
     app.state.metrics = hub
+    app.state.knowledge = knowledge[0] if knowledge else None
+    app.include_router(make_knowledge_router(settings, lambda: app.state.knowledge, lambda: llm))
 
     @app.get("/health")
     async def health() -> dict:
@@ -80,7 +99,8 @@ def create_app(
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
-        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory, hub=hub)
+        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory, hub=hub,
+                          knowledge=app.state.knowledge)
         await session.start()
         try:
             await session.run()

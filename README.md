@@ -285,3 +285,57 @@ You can talk over the agent. `BARGE_IN_ENABLED` (default `true`; `false` brings 
 **Known limits.** "Heard" is an estimate (it assumes gapless playback). Without headphones the agent's own voice can leak into the mic and interrupt it; echo cancellation is on in the browser, raise `VAD_BARGE_IN_MIN_SPEECH_MS` or set `BARGE_IN_ENABLED=false` if it happens. The browser fast path uses a plain level threshold (`HINT_DB`, `HINT_MS` in `client/app.js`).
 
 Tests: `tests/test_session_barge_in.py` (VAD and browser-hint paths, heard text in the history, interrupting a streaming answer, interrupting before anything was heard, clear timeout, disabled/not speaking, features message, interrupting twice).
+
+## Personal Knowledge Engine (portfolio assistant)
+
+The agent can answer questions about its owner (projects, experience, skills, learning) from **stored public records**,
+by voice and by text. Code: `app/knowledge/`. Add your information: [knowledge/README.md](knowledge/README.md).
+
+**How it answers.** `KnowledgeService.retrieve(question)` is transport-independent (no FastAPI/WebSocket inside), so the voice
+agent, the HTTP API and a future MCP server share it. A rule-based router (no LLM call, no added latency) picks:
+*structured* (SQL: counts, years of experience, "which projects use X", timelines), *semantic* (document search) or *hybrid*.
+Document search fuses PostgreSQL full-text and pgvector similarity (reciprocal rank fusion); verified sources rank above unverified.
+Every passage keeps its source (title, section, path, verification). Retrieval runs before the LLM request, is capped at
+`KNOWLEDGE_RETRIEVAL_TIMEOUT_S` (1.5 s) and never fails a call: on a timeout or a database outage the agent says it cannot look it up.
+
+**Public boundary.** Everything defaults to `private`. Anonymous callers (visitors, the voice agent) only ever read rows that are
+`visibility='public'` and not `outdated`. Private reads and ingestion need `KNOWLEDGE_ADMIN_TOKEN`; with no token set they are disabled.
+The question text and retrieved content are not logged.
+
+**Run it.**
+
+```bash
+cp .env.example .env                      # set KNOWLEDGE_ADMIN_TOKEN to a long random value
+docker compose up -d --build              # starts db (pgvector), app, web; the schema migrates itself on first use
+docker compose exec app python -m app.knowledge.cli seed
+```
+
+**API** (`http://localhost:8001`, also proxied by the web container at `/api/`):
+
+```bash
+curl localhost:8001/api/knowledge/profile
+curl 'localhost:8001/api/knowledge/projects?tech=MCP'
+curl localhost:8001/api/knowledge/projects/voice-agent
+curl localhost:8001/api/knowledge/experience          # timeline + total_years (overlaps counted once)
+curl localhost:8001/api/knowledge/skills
+curl -X POST localhost:8001/api/knowledge/search -H 'content-type: application/json' \
+     -d '{"query":"how does barge-in work","top_k":3}'
+curl -X POST localhost:8001/api/knowledge/ask -H 'content-type: application/json' \
+     -d '{"question":"Explain the Voice Agent project","mode":"text"}'      # answer + sources
+curl -X POST localhost:8001/api/knowledge/ingest -H "Authorization: Bearer $KNOWLEDGE_ADMIN_TOKEN" \
+     -H 'content-type: application/json' \
+     -d '{"filename":"notes.md","source_uri":"notes/rag.md","content":"I built a RAG pipeline...","visibility":"public","verification":"verified"}'
+```
+
+**Embeddings.** `EMBEDDING_PROVIDER=hash` (default) is an offline, free baseline that matches shared words, not meaning; full-text search
+carries exact terms. For real semantic similarity set `EMBEDDING_PROVIDER=openai` with any OpenAI-compatible `/embeddings` service
+(`EMBEDDING_API_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL`; asked for 384 dimensions to match the column). That path is covered by a
+mocked-transport test only and has not been run against a live embedding service. Changing provider means re-ingesting (delete the
+rows or change the content) because stored vectors are not comparable across providers.
+
+**Tests.** `docker compose up -d db && docker compose run --rm app pytest -q tests/test_knowledge.py` runs against a throwaway
+schema in the real PostgreSQL (skipped when the database is unreachable); no paid API is used.
+
+**Schema.** `app/knowledge/migrations/001_knowledge.sql`: `profile`, `experience`, `projects`, `skills`, `education`,
+`certifications`, `knowledge_documents`, `knowledge_chunks (tsvector + vector(384))`, each with `source`, `visibility`,
+`verification_status`, `created_at`, `updated_at`.

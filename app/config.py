@@ -100,6 +100,21 @@ class Settings(BaseSettings):
     watchdog_interval_s: float = 2.0  # stuck-stage detection; 0 = off
     max_state_age_s: float = 120  # THINKING / SPEAKING / INTERRUPTED longer than this is forced back to LISTENING
 
+    # --- Personal Knowledge Engine ---
+    knowledge_enabled: bool = True  # needs DATABASE_URL; without it (or without the database) the agent behaves as before
+    database_url: str = ""  # postgresql://user:pass@host:5432/db (needs the pgvector extension)
+    knowledge_db_schema: str = ""  # optional PostgreSQL schema for the knowledge tables (tests use a throwaway one)
+    knowledge_owner_name: str = "Chitraksh"  # who the portfolio assistant talks about
+    knowledge_admin_token: SecretStr = SecretStr("")  # required for /api/knowledge/ingest and private reads; empty = disabled
+    knowledge_data_dir: str = "knowledge/data"  # *.toml seed files + documents ingested by `python -m app.knowledge.cli seed`
+    knowledge_top_k: int = 5
+    knowledge_retrieval_timeout_s: float = 1.5  # voice: give up on retrieval after this long and answer without it
+    embedding_provider: Literal["hash", "openai"] = "hash"  # hash = offline lexical baseline; openai = any /embeddings API
+    embedding_dim: int = 384  # must equal the vector(384) column
+    embedding_model: str = "text-embedding-3-small"
+    embedding_api_url: str = "https://api.openai.com/v1"
+    embedding_api_key: SecretStr = SecretStr("")
+
     # Echo the user's mic audio back (Phase 1 debugging aid). The same player now plays the agent's voice.
     echo_enabled: bool = False
 

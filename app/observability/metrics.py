@@ -91,6 +91,7 @@ class MetricsHub:
         self.sessions_total = r(Counter("voice_sessions_total", "Sessions started."))
         # ---- histograms (seconds)
         self.h_stt = r(Histogram("voice_stt_latency_seconds", "VAD end-of-speech to settled transcript."))
+        self.h_knowledge = r(Histogram("voice_knowledge_retrieval_seconds", "Knowledge lookup before the LLM request (voice turns)."))
         self.h_llm = r(Histogram("voice_llm_first_token_seconds", "Turn end to first Claude token."))
         self.h_tts = r(Histogram("voice_tts_first_audio_seconds", "First text sent to TTS to first audio byte."))
         self.h_e2e = r(Histogram("voice_end_of_speech_to_playback_seconds",

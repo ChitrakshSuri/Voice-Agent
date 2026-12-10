@@ -1,0 +1,58 @@
+# TEMPLATE: copy to knowledge/data/<anything>.toml, fill in REAL information only, then run
+#   docker compose exec app python -m app.knowledge.cli seed
+# Re-running is safe: entries are matched by their key and updated, never duplicated.
+# Every entry is PRIVATE unless you write visibility = "public". verification: "verified" | "unverified" | "outdated".
+# "outdated" entries are never shown to anyone; keep them as history, or delete them.
+
+[[experience]]
+company = "Company Name"            # key: company + title + start_date
+title = "Job Title"
+employment_type = "full_time"       # full_time | internship | contract | freelance
+start_date = 2024-01-01
+# end_date = 2025-01-01             # leave out if you still work there
+description = "What you did, in one or two sentences."
+technologies = ["Python"]
+visibility = "public"
+verification = "verified"
+
+[[projects]]
+slug = "my-project"                 # key; lowercase with dashes
+name = "My Project"
+summary = "One sentence."
+description = "More detail (used for answers)."
+repo_url = "https://github.com/you/my-project"   # only for PUBLIC repositories
+status = "active"
+started_on = 2025-03-01
+technologies = ["Python", "MCP"]    # "Which projects used MCP?" is answered exactly from this list
+tags = ["agents"]
+visibility = "public"
+verification = "verified"
+
+[[skills]]
+name = "Python"                     # key
+category = "language"
+years = 3
+visibility = "public"
+verification = "verified"
+
+[[education]]
+institution = "University"          # key: institution + degree + start_year
+degree = "BTech"
+field = "Computer Science"
+start_year = 2021
+end_year = 2025
+visibility = "public"
+
+[[certifications]]
+name = "Certificate name"           # key: name + issuer
+issuer = "Issuer"
+issued_on = 2025-01-01
+visibility = "public"
+
+# Documents: Markdown, text or PDF. They can also carry their own front matter (see knowledge/README.md).
+[[documents]]
+path = "knowledge/docs/my-project-readme.md"
+kind = "readme"                     # readme | architecture | achievement | learning | resume | github | document
+project = "my-project"              # links the document to a project (used for "explain my-project")
+visibility = "public"
+verification = "verified"

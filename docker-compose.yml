@@ -11,9 +11,29 @@ services:
       - ./tests:/srv/tests          # new tests / fixtures visible without a rebuild
       - ./prompts:/srv/prompts      # edit the system prompt, applies from the next session
       - voice-data:/srv/data        # SQLite metrics database survives restarts
+      - ./alembic:/srv/alembic      # migrations, applied automatically on first database use
+      - ./alembic.ini:/srv/alembic.ini:ro
+      - ./knowledge:/srv/knowledge  # personal knowledge: seed files + documents (edit, then run the seed command)
+      - ./README.md:/srv/README.md:ro
+      - ./docs:/srv/docs:ro
     environment:
       - METRICS_DB_PATH=/srv/data/metrics.db
+      - DATABASE_URL=postgresql://voice:${POSTGRES_PASSWORD:-voice-dev-only}@db:5432/voice   # no depends_on: the voice agent starts without the database
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  db:                                 # PostgreSQL + pgvector for the Personal Knowledge Engine (not published to the host)
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: voice
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voice-dev-only}
+      POSTGRES_DB: voice
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U voice -d voice"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   web:                                # the browser client on http://localhost:3000 (nginx), talks to `app` through /ws
     build:
@@ -28,3 +48,4 @@ services:
 
 volumes:
   voice-data:
+  pg-data:

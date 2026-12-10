@@ -97,6 +97,7 @@ class Session:
         llm: LLMProvider | None = None,
         tts_factory: Callable[[], TTSProvider] | None = None,
         hub: MetricsHub | None = None,
+        knowledge=None,  # KnowledgeService | None: grounds answers about the portfolio owner in stored public records
     ) -> None:
         self.ws = ws
         self.settings = settings
@@ -155,6 +156,7 @@ class Session:
 
         # LLM stage (needs STT: its input is the finished turn)
         self._llm = llm
+        self._knowledge = knowledge
         self._conv = Conversation(settings.llm_history_token_budget)
         self._system_prompt = ""
         self._llm_task: asyncio.Task | None = None
@@ -991,9 +993,10 @@ class Session:
         if self._stage is not None:
             self._stage.begin_answer(aid, self._turn_end_ms)
         timing = {"first_delta_ms": None, "count": 0, "answer_id": aid}
+        system = await self._system_for(text)  # retrieval happens BEFORE the request mark: llm_* timings stay LLM-only
         self._sm.mark(aid, "llm_request")
         try:
-            async for delta in self._llm.stream(self._system_prompt, history, stats):
+            async for delta in self._llm.stream(system, history, stats):
                 if timing["first_delta_ms"] is None:
                     timing["first_delta_ms"] = _now_ms()
                     self._sm.mark(aid, "llm_first_token", once=True)
@@ -1143,6 +1146,31 @@ class Session:
         so a cancel racing this send cannot stamp the frame with the next generation."""
         header = struct.pack("<I", self._stage.answer_id if self._stage is not None else 0)
         await self._send_bytes(header + data)
+
+    async def _system_for(self, text: str) -> str:
+        """The system prompt for this turn. With the knowledge engine on, relevant PUBLIC records are retrieved first
+        and added after the voice style prompt. Retrieval never blocks the answer for long and never raises:
+        on timeout or a database problem the agent answers with the grounding rules and a 'could not look it up' note."""
+        if self._knowledge is None:
+            return self._system_prompt
+        from app.knowledge.prompt import build_system
+        from app.knowledge.service import KnowledgeContext
+        t0 = time.perf_counter()
+        try:
+            async with asyncio.timeout(self.settings.knowledge_retrieval_timeout_s):
+                ctx = await self._knowledge.retrieve(text)  # anonymous visitors: public records only (the default)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001  TimeoutError, database errors, a bug: the voice call must go on
+            ctx = KnowledgeContext(degraded="lookup_timed_out" if isinstance(e, TimeoutError) else "lookup_failed")
+            log.warning("knowledge_retrieval_failed", extra={"error": type(e).__name__})
+        self._hub.h_knowledge.observe((time.perf_counter() - t0))
+        log.info("knowledge_retrieval", extra={  # no question text, no record content
+            "mode": ctx.mode, "intents": ctx.intents, "facts": len(ctx.facts), "passages": len(ctx.passages),
+            "sources": [s.label() for s in ctx.sources][:6], "degraded": ctx.degraded, "ms": round((time.perf_counter() - t0) * 1000, 1)})
+        if ctx.mode == "none" and not ctx.degraded:
+            return self._system_prompt  # greeting / small talk: nothing to ground
+        return build_system(self._system_prompt, self.settings.knowledge_owner_name, ctx)
 
     async def _start_tts(self) -> None:
         stage = TTSStage(
