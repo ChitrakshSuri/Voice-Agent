@@ -98,6 +98,7 @@ class Session:
         tts_factory: Callable[[], TTSProvider] | None = None,
         hub: MetricsHub | None = None,
         knowledge=None,  # KnowledgeService | None: grounds answers about the portfolio owner in stored public records
+        agent_runtime=None,  # AgentRuntime | None: when set, answers come from the shared agent runtime (tools) instead of `llm`
     ) -> None:
         self.ws = ws
         self.settings = settings
@@ -155,6 +156,12 @@ class Session:
         self._wd_task: asyncio.Task | None = None
 
         # LLM stage (needs STT: its input is the finished turn)
+        self._agent = agent_runtime is not None
+        if agent_runtime is not None:  # the same runtime that powers /api/knowledge/ask; this wrapper only adapts it to the LLM stage
+            from app.agent.runtime import ModelMode
+            from app.agent.voice import AgentVoiceLLM
+            llm = AgentVoiceLLM(agent_runtime, session_id=self.session_id, mode=ModelMode(settings.voice_agent_mode),
+                                emit=self._on_agent_event, fallback_text=settings.llm_fallback_text)
         self._llm = llm
         self._knowledge = knowledge
         self._conv = Conversation(settings.llm_history_token_budget)
@@ -653,6 +660,19 @@ class Session:
         async with self._send_lock:
             await self.ws.send_text(text)
 
+    def _on_agent_event(self, ev) -> None:
+        """Sanitized agent activity (names, durations, outcomes only): logged, and sent to the browser for a future activity view."""
+        log.info("agent_event", extra={"type": ev.type, "tool": ev.tool, "status": ev.status, "duration_ms": ev.duration_ms,
+                                       "generation_id": ev.generation_id})
+        if self.settings.agent_events_to_browser and not self._closed and not self._stopping:
+            import json
+            d = ev.as_dict()
+            self._spawn(self._send_agent_event(json.dumps({"type": "agent_event", "event": d.pop("type"), **d})), "agent-event")
+
+    async def _send_agent_event(self, text: str) -> None:
+        with contextlib.suppress(Exception):  # a closed socket must not turn into a crash
+            await self._send_text(text)
+
     # ---- incoming ----
     async def _on_audio(self, data: bytes) -> None:
         if self.settings.echo_enabled:  # debug only: the same player now plays the agent's voice
@@ -995,6 +1015,8 @@ class Session:
         timing = {"first_delta_ms": None, "count": 0, "answer_id": aid}
         system = await self._system_for(text)  # retrieval happens BEFORE the request mark: llm_* timings stay LLM-only
         self._sm.mark(aid, "llm_request")
+        if self._agent and self._resp is not None:
+            self._llm.bind(aid, self._resp.turn_id)  # ids carried by this answer's agent events
         try:
             async for delta in self._llm.stream(system, history, stats):
                 if timing["first_delta_ms"] is None:
@@ -1151,7 +1173,7 @@ class Session:
         """The system prompt for this turn. With the knowledge engine on, relevant PUBLIC records are retrieved first
         and added after the voice style prompt. Retrieval never blocks the answer for long and never raises:
         on timeout or a database problem the agent answers with the grounding rules and a 'could not look it up' note."""
-        if self._knowledge is None:
+        if self._knowledge is None or self._agent:  # the agent runtime looks things up itself, through its tools
             return self._system_prompt
         from app.knowledge.prompt import build_system
         from app.knowledge.service import KnowledgeContext

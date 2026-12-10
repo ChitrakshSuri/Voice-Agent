@@ -536,26 +536,7 @@ def test_ingest_is_disabled_without_a_configured_token():
     assert r.status_code == 403
 
 
-@needs_db
-def test_ask_grounds_the_llm_in_retrieved_records_and_returns_sources(tmp_path):
-    kb = KB()
-    asyncio.run(kb.seed(tmp_path))
-    try:
-        s = Settings(_env_file=None, database_url=DB_URL, knowledge_db_schema=kb.schema, stt_enabled=False, vad_enabled=False,
-                     tts_enabled=False, llm_enabled=False)
-        llm = RecordingLLM("AgentIQ exposes tools through MCP servers.")
-        c = _enter(TestClient(create_app(s, llm=llm)))
-        r = c.post("/api/knowledge/ask", json={"question": "How does AgentIQ use MCP?"}).json()
-        assert r["answer"] == "AgentIQ exposes tools through MCP servers." and r["grounded"] is True and r["mode"] == "hybrid"
-        assert {x["kind"] for x in r["sources"]} >= {"database", "readme"}
-        system = llm.calls[0]["system"]
-        assert "MCP servers" in system and "ONLY from the KNOWLEDGE BASE" in system and "ZEBRA" not in system.upper()
-        none = c.post("/api/knowledge/ask", json={"question": "Has he published research papers on quantum chemistry?"}).json()
-        assert none["grounded"] is False and none["sources"] == []
-        assert "No matching public record" in llm.calls[1]["system"]
-        assert c.post("/api/knowledge/ask", json={"question": "x", "mode": "loud"}).status_code == 422
-    finally:
-        asyncio.run(kb.drop())
+# /api/knowledge/ask now runs the agent runtime: its tests live in tests/test_agent_integration.py
 
 
 def test_knowledge_endpoints_report_503_when_unconfigured_or_the_database_is_down():

@@ -1,17 +1,20 @@
 """HTTP API for the Personal Knowledge Engine. Anonymous callers only ever see public, non-outdated records.
 Private records need the admin token (Authorization: Bearer ...); ingesting needs it too."""
+import asyncio
 import base64
 import binascii
+import json
 import secrets
+import uuid
 
+from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.knowledge.ingest import IngestError, ingest_document
-from app.knowledge.prompt import build_system
+from app.agent.runtime import AgentBusy, AgentResult, AgentUnavailable, ModelMode, RunContext, parse_mode, public_sources
 from app.knowledge.ratelimit import RateLimiter, client_ip
 from app.knowledge.service import KnowledgeService
-from app.providers.llm_base import LLMStats
 from app.utils.logging import get_logger
 
 log = get_logger("knowledge.api")
@@ -25,9 +28,13 @@ class SearchBody(BaseModel):
     include_private: bool = False
 
 
+MODES = ("quick", "balanced", "deep")
+
+
 class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=500)
-    mode: str = Field(default="text", pattern="^(text|voice)$")
+    mode: str = Field(default="text", pattern="^(text|voice|quick|balanced|deep)$")  # text|voice = answer style; a thinking mode here is accepted too
+    thinking_mode: str | None = Field(default=None, pattern="^(quick|balanced|deep)$")  # default: AGENT_DEFAULT_MODE (balanced)
     include_private: bool = False
 
 
@@ -43,7 +50,7 @@ class IngestBody(BaseModel):
     project_slug: str | None = None
 
 
-def make_router(settings, get_service, get_llm) -> APIRouter:
+def make_router(settings, get_service, get_agent) -> APIRouter:
     token = settings.knowledge_admin_token.get_secret_value()
     limiter = RateLimiter()
 
@@ -132,20 +139,71 @@ def make_router(settings, get_service, get_llm) -> APIRouter:
              "source": {"title": r["title"], "kind": r["kind"], "ref": r["source_uri"], "section": r["heading"],
                         "verification": r["verification_status"], "project": r["project_slug"]}} for r in rows]}
 
-    @router.post("/ask")
-    async def ask(body: AskBody, svc=Depends(service), authorization: str | None = Header(default=None)):
-        """Retrieve, then answer with the configured LLM, grounded in the retrieved records. Returns the sources used."""
-        llm = get_llm()
-        if llm is None:
-            raise HTTPException(503, "no LLM configured (set ANTHROPIC_API_KEY)")
+    def resolve_ask(body: AskBody, authorization: str | None):
+        """Validate everything BEFORE any model call. The caller chooses a mode, never a model name."""
+        agent = get_agent()
+        if agent is None:
+            raise HTTPException(503, "the assistant is not configured (set ANTHROPIC_API_KEY and DATABASE_URL)")
         po = public_only(body.include_private, authorization)
-        ctx = await guarded(svc.retrieve(body.question, public_only=po))
-        system = build_system(None, settings.knowledge_owner_name, ctx, text_mode=body.mode == "text")
-        stats, answer = LLMStats(), ""
-        async for delta in llm.stream(system, [{"role": "user", "content": body.question}], stats):
-            answer += delta
-        return {"answer": answer, "mode": ctx.mode, "intents": ctx.intents, "sources": [s.as_dict() for s in ctx.sources],
-                "retrieval_ms": round(ctx.elapsed_ms, 1), "grounded": not ctx.empty}
+        raw = body.thinking_mode or (body.mode if body.mode in MODES else None)
+        try:
+            mode = parse_mode(raw, ModelMode(settings.agent_default_mode))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        channel = "voice" if body.mode == "voice" else "text"
+        if agent.is_busy(mode):
+            raise HTTPException(429, f"the {mode.value} mode is busy, try again shortly", headers={"Retry-After": "5"})
+        return agent, mode, channel, po
+
+    def payload(res: AgentResult) -> dict:
+        srcs = public_sources(res.sources)
+        return {"answer": res.text, "mode": "agent", "thinking_mode": res.mode, "model": res.model,
+                "intents": [t["name"] for t in res.tool_calls], "sources": srcs,
+                "retrieval_ms": float(sum(t["ms"] for t in res.tool_calls)), "grounded": bool(srcs), "execution": res.execution()}
+
+    @router.post("/ask")
+    async def ask(body: AskBody, authorization: str | None = Header(default=None)):
+        """Answer with the agent runtime: the model looks things up through the read-only knowledge tools, then answers.
+        Request: {question, thinking_mode?: quick|balanced|deep (default balanced), mode?: text|voice, include_private?}.
+        Response keeps answer/mode/intents/sources/retrieval_ms/grounded and adds thinking_mode, model, execution."""
+        agent, mode, channel, po = resolve_ask(body, authorization)
+        ctx = RunContext(session_id="http-" + uuid.uuid4().hex[:8])
+        try:
+            res = await agent.respond(body.question, mode=mode, channel=channel, ctx=ctx, public_only=po)
+        except AgentBusy:
+            raise HTTPException(429, "busy, try again shortly", headers={"Retry-After": "5"})
+        except AgentUnavailable:
+            raise HTTPException(502, "the assistant is temporarily unavailable")  # the provider's details stay in the server log
+        return payload(res)
+
+    @router.post("/ask/stream")
+    async def ask_stream(body: AskBody, authorization: str | None = Header(default=None)):
+        """Server-sent events. `event: agent` (sanitized activity), `event: delta` ({text}), then `event: done` (the /ask payload)
+        or `event: error` ({message}). Closing the connection cancels the run."""
+        agent, mode, channel, po = resolve_ask(body, authorization)
+        q: asyncio.Queue = asyncio.Queue()
+        ctx = RunContext(session_id="http-" + uuid.uuid4().hex[:8], emit=lambda ev: q.put_nowait(("agent", ev.as_dict())))
+
+        async def run() -> None:
+            res = AgentResult("", "", mode.value)
+            try:
+                async for d in agent.stream([{"role": "user", "content": body.question}], res, mode=mode, channel=channel, ctx=ctx, public_only=po):
+                    q.put_nowait(("delta", {"text": d}))
+                q.put_nowait(("done", payload(res)))
+            except (AgentBusy, AgentUnavailable):
+                q.put_nowait(("error", {"message": "the assistant is temporarily unavailable"}))
+            finally:
+                q.put_nowait(None)
+
+        async def events():
+            task = asyncio.create_task(run(), name="ask-stream")
+            try:
+                while (item := await q.get()) is not None:
+                    yield f"event: {item[0]}\ndata: {json.dumps(item[1], default=str)}\n\n"
+            finally:  # client gone or finished: nothing may keep running
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @router.post("/ingest")
     async def ingest(body: IngestBody, svc=Depends(service), authorization: str | None = Header(default=None)):

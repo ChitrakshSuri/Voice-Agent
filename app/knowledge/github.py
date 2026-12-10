@@ -232,9 +232,12 @@ async def sync_github(repo: Repository, embedder: Embedder, client: GitHubClient
             rep.synced.append(r["name"])
         except RateLimited as e:
             rep.rate_limited_until = e.reset_at
-            rep.pending_after_rate_limit = [t[0]["name"] for t in todo[i:]]
-            for t in todo[i:]:
-                await repo.github_update(t[1]["full_name"], sync_status="pending")
+            for r2, row2, ex2 in todo[i:]:  # only repositories that actually need work become pending; unchanged ones stay synced
+                if not force and ex2 and ex2["sync_status"] == "synced" and ex2["pushed_at"] == row2["pushed_at"]:
+                    rep.unchanged.append(r2["name"])
+                    continue
+                rep.pending_after_rate_limit.append(r2["name"])
+                await repo.github_update(row2["full_name"], sync_status="pending")
             break
         except RepoUnavailable as e:
             await repo.github_update(full, sync_status="unavailable", sync_error=f"HTTP {e.status}")

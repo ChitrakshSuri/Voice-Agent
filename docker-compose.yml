@@ -16,6 +16,7 @@ services:
       - ./knowledge:/srv/knowledge  # personal knowledge: seed files + documents (edit, then run the seed command)
       - ./README.md:/srv/README.md:ro
       - ./docs:/srv/docs:ro
+      - ./scripts:/srv/scripts:ro
     environment:
       - METRICS_DB_PATH=/srv/data/metrics.db
       - DATABASE_URL=postgresql://voice:${POSTGRES_PASSWORD:-voice-dev-only}@db:5432/voice   # no depends_on: the voice agent starts without the database

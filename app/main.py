@@ -30,6 +30,8 @@ def create_app(
     stt_factory: Callable[[], STTProvider] | None = None,
     llm: LLMProvider | None = None,
     tts_factory: Callable[[], TTSProvider] | None = None,
+    agent_runtime=None,  # a ready AgentRuntime (tests); otherwise built from chat_model / Claude
+    chat_model=None,  # an agent ChatModel (tests inject a scripted one); default: Claude, when a key and the knowledge DB exist
 ) -> FastAPI:
     """`vad_model` / `stt_factory` can be injected (tests pass fakes); otherwise they're built
     from settings. A factory (not an instance) because every session needs its own connection."""
@@ -43,6 +45,7 @@ def create_app(
         else:
             log.warning("stt_disabled", extra={"reason": "DEEPGRAM_API_KEY is not set"})
 
+    llm_injected = llm is not None
     if llm is None and settings.llm_enabled:
         if settings.anthropic_api_key.get_secret_value():
             llm = ClaudeLLM(ClaudeConfig.from_settings(settings))  # one shared client (connection pool)
@@ -59,6 +62,21 @@ def create_app(
     knowledge = build_knowledge(settings)  # None unless DATABASE_URL is set: the agent then works exactly as before
     hub = MetricsHub(settings)
     set_hub(hub)  # providers report connection problems through the process-wide hub
+
+    agent = agent_runtime  # the shared AgentRuntime: powers /api/knowledge/ask AND (voice_agent_mode) the voice assistant
+    if agent is None and knowledge is not None:
+        from app.agent.runtime import AgentRuntime, ClaudeChatModel, ToolRegistry
+        from app.knowledge.tools import KnowledgeTools
+        chat = chat_model
+        if chat is None and settings.anthropic_api_key.get_secret_value() and settings.llm_enabled and not llm_injected:
+            import anthropic
+            chat = ClaudeChatModel(anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value(), max_retries=0,
+                                                            timeout=anthropic.Timeout(60.0, connect=5.0)),
+                                   first_token_timeout_s=settings.agent_first_token_timeout_s)
+        if chat is not None:
+            svc = knowledge[0]
+            agent = AgentRuntime(chat, ToolRegistry(KnowledgeTools(svc, public_only=True)), settings, hub=hub,
+                                 registry_factory=lambda public_only: ToolRegistry(KnowledgeTools(svc, public_only=public_only)))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -90,7 +108,8 @@ def create_app(
     app.state.vad_model = vad_model
     app.state.metrics = hub
     app.state.knowledge = knowledge[0] if knowledge else None
-    app.include_router(make_knowledge_router(settings, lambda: app.state.knowledge, lambda: llm))
+    app.state.agent = agent
+    app.include_router(make_knowledge_router(settings, lambda: app.state.knowledge, lambda: app.state.agent))
 
     @app.get("/health")
     async def health() -> dict:
@@ -100,7 +119,7 @@ def create_app(
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
         session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory, hub=hub,
-                          knowledge=app.state.knowledge)
+                          knowledge=app.state.knowledge, agent_runtime=app.state.agent if settings.agent_voice_enabled else None)
         await session.start()
         try:
             await session.run()

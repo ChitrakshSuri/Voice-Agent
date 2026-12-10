@@ -492,29 +492,18 @@ def test_agent_runtime_runs_tools_itself_selects_the_model_by_mode_and_refuses_i
     assert model_for(ModelMode.QUICK, st) == st.llm_model and model_for(ModelMode.BALANCED, st) == "claude-sonnet-5-5"
 
 
-def test_agent_runtime_caps_tool_iterations_and_claude_adapter_translates_blocks():
+def test_agent_runtime_caps_tool_iterations():
     async def go():
         class Reg:
             specs = []
 
             async def run(self, name, args):
                 return {"sources": []}
-        loop = ScriptedModel([_turn(calls=[ToolCall(f"c{i}", "get_skills", {})]) for i in range(3)] + [_turn("done")])
+        loop = ScriptedModel([_turn(calls=[ToolCall(f"c{i}", "get_skills", {"category": str(i)})]) for i in range(3)] + [_turn("done")])
         res = await AgentRuntime(loop, Reg(), Settings(), max_iterations=2).respond("q")
-        sent = []
-
-        class Block:
-            def __init__(self, **kw): self.__dict__.update(kw)
-
-        class Msgs:
-            async def create(self, **kw):
-                sent.append(kw)
-                return type("R", (), {"content": [Block(type="text", text="hi"), Block(type="tool_use", id="u1", name="get_skills", input={})], "stop_reason": "tool_use"})()
-        turn = await ClaudeChatModel(type("C", (), {"messages": Msgs()})()).complete(model="m", system="s", messages=[], tools=[], max_tokens=5)
-        return res, loop, turn, sent
-    res, loop, turn, sent = asyncio.run(go())
+        return res, loop
+    res, loop = asyncio.run(go())
     assert res.iterations == 3 and loop.requests[-1]["tools"] == []  # the last request is sent without tools
-    assert turn.tool_calls[0].name == "get_skills" and turn.content[1]["type"] == "tool_use" and sent[0]["model"] == "m"
 
 
 # ---------------------------------------------------------------- routing & visitor questions
@@ -633,3 +622,18 @@ def test_secrets_never_appear_in_the_frontend_api_settings_or_agent_prompts():
     assert not any("TOPSECRET" in b for b in bodies)
     assert "TOPSECRET" not in repr(st) and "TOPSECRET" not in AgentRuntime(None, None, st).system()
     assert not any("github_token" in p.read_text() for p in (ROOT / "static").rglob("*") if p.suffix in (".js", ".html")) if (ROOT / "static").exists() else True
+
+
+@needs_db
+def test_rate_limit_stop_keeps_unchanged_synced_repos_synced_and_only_marks_work_still_to_do_as_pending(tmp_path):
+    fake = FakeGitHub([gh_repo(f"r{i}") for i in range(4)], {f"r{i}": README_A for i in range(4)})
+
+    async def fn(kb):
+        await sync_github(kb.repo, kb.emb, fake.client(), "ChitrakshSuri")
+        fake.repos[0] = gh_repo("r0", pushed="2026-09-01T00:00:00Z")  # only r0 changed
+        fake.remaining = 1  # the listing call itself leaves us at the safety reserve
+        rep = await sync_github(kb.repo, kb.emb, fake.client(), "ChitrakshSuri")
+        return rep, {k: v["sync_status"] for k, v in (await _states(kb)).items()}
+    rep, states = with_kb(tmp_path, fn, seed=False)
+    assert rep.pending_after_rate_limit == ["r0"] and sorted(rep.unchanged) == ["r1", "r2", "r3"]
+    assert states == {"r0": "pending", "r1": "synced", "r2": "synced", "r3": "synced"}

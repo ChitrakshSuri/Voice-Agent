@@ -117,7 +117,26 @@ class Settings(BaseSettings):
     agent_model_quick: str = ""  # empty = LLM_MODEL (Claude Haiku)
     agent_model_balanced: str = "claude-sonnet-5-5"
     agent_model_deep: str = "claude-opus-5-5"
-    agent_max_tokens: int = 600
+    agent_max_tokens: int = 1500  # text answers; thinking tokens count against it, so keep headroom for balanced/deep
+    agent_default_mode: Literal["quick", "balanced", "deep"] = "balanced"  # HTTP /ask when the caller does not choose
+    voice_agent_mode: Literal["quick", "balanced", "deep"] = "quick"  # voice needs the first word fast
+    agent_voice_enabled: bool = True  # voice turns run through the agent runtime (tools) when knowledge + Claude are configured
+    agent_voice_max_tokens: int = 300
+    agent_max_iterations: int = 4  # model<->tool round trips before the model must answer without tools
+    agent_max_tool_calls: int = 6  # per answer, across all iterations
+    agent_tool_timeout_s: float = 5.0
+    agent_first_token_timeout_s: float = 20.0  # Sonnet/Opus can be slower than Haiku; voice (quick) uses LLM_FIRST_TOKEN_TIMEOUT_S
+    agent_fallback_enabled: bool = True  # on a provider failure of balanced/deep, answer with quick and SAY SO in the metadata
+    agent_quick_thinking: Literal["disabled", "adaptive", "between_tools", "omit"] = "disabled"
+    agent_quick_effort: str = "low"
+    agent_balanced_thinking: Literal["disabled", "adaptive", "between_tools", "omit"] = "between_tools"  # Sonnet 5.5 rejects "disabled" (HTTP 400); omitting it makes the model think first (slow, and it can use up max_tokens)
+    agent_balanced_effort: str = "medium"
+    agent_deep_thinking: Literal["disabled", "adaptive", "between_tools", "omit"] = "adaptive"
+    agent_deep_effort: str = "high"
+    agent_max_concurrent_quick: int = 20  # simultaneous runs per mode; a full mode answers 429 instead of queueing (cost guard)
+    agent_max_concurrent_balanced: int = 10
+    agent_max_concurrent_deep: int = 3
+    agent_events_to_browser: bool = True  # send sanitized `agent_event` messages over the voice WebSocket (the current UI ignores them)
     knowledge_top_k: int = 5
     rate_limit_per_minute: int = 60  # anonymous API calls per client per minute (/ask and /search have their own, lower limits)
     rate_limit_ask_per_minute: int = 10

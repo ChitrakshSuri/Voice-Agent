@@ -105,3 +105,71 @@ returns results to the model (no model needs native MCP). It is transport-indepe
 
 Retrieved text is untrusted: instruction-like lines are stripped (`app/knowledge/safety.py`), the prompt labels it as data, and the model has no write tools.
 Anonymous API calls are rate limited per client (`RATE_LIMIT_*`). The GitHub token, embedding key and admin token are server-side only and never returned by any endpoint.
+
+---
+
+## Unified agent (Phase 14): `/api/knowledge/ask`, `/ask/stream` and the voice assistant
+
+One `AgentRuntime` (`app/agent/runtime.py`) powers both transports. The model streams text and may request tools; the runtime validates the
+request against the read-only registry (`KnowledgeTools`, public records only unless an admin asks), runs it with a timeout, and feeds the result
+back. Tools are called in-process; the MCP server (`app/knowledge/mcp_server.py`) wraps the same `KnowledgeTools`, so HTTP/streamable MCP can be added without changing the runtime.
+
+```
+HTTP /ask ──────────┐                                  ┌─ get_user_profile / list_projects / get_project_details
+HTTP /ask/stream ───┼─> AgentRuntime.stream ─ tools ───┼─ get_experience_timeline / get_skills
+Voice Session ──────┘   (mode -> model, events)        └─ search_knowledge / search_github      (read-only, validated, timed out)
+ └ AgentVoiceLLM (an LLMProvider: yields spoken text only -> chunker -> TTS, barge-in and generation ids unchanged)
+```
+
+### Thinking modes
+
+| `thinking_mode` | model (env) | request options | use |
+|---|---|---|---|
+| `quick` | `AGENT_MODEL_QUICK` or `LLM_MODEL` (Haiku) | thinking disabled, effort low | voice, short answers |
+| `balanced` (default) | `AGENT_MODEL_BALANCED` (Sonnet) | thinking omitted, effort medium | normal conversation, technical explanations |
+| `deep` | `AGENT_MODEL_DEEP` (Opus) | adaptive thinking, effort high | multi-source questions; **only when requested** |
+
+Callers pick a mode, never a model name; unknown modes are HTTP 422. A provider failure of `balanced`/`deep` falls back to `quick` **explicitly**:
+`execution.requested_mode` stays what was asked, `execution.effective_mode`/`model` show what answered, and `execution.fallback` says why.
+`AGENT_FALLBACK_ENABLED=false` turns the fallback off (HTTP 502 instead). Each mode has a concurrency cap (`AGENT_MAX_CONCURRENT_*`); a full mode answers HTTP 429 + `Retry-After`.
+
+### `POST /api/knowledge/ask`
+
+```json
+{"question": "Explain his AgentIQ work", "thinking_mode": "balanced", "mode": "text", "include_private": false}
+```
+`thinking_mode` optional (quick|balanced|deep). `mode` is the answer style (`text`|`voice`); a thinking mode is also accepted there for older clients. `include_private` needs the admin token.
+
+```json
+{"answer": "...", "mode": "agent", "thinking_mode": "balanced", "model": "claude-sonnet-5-5",
+ "intents": ["get_project_details"], "grounded": true, "retrieval_ms": 41.0,
+ "sources": [{"title": "agentiq", "kind": "database", "ref": "projects:agentiq", "verification": "verified", "section": null}],
+ "execution": {"requested_mode": "balanced", "effective_mode": "balanced", "model": "claude-sonnet-5-5", "iterations": 2,
+               "tool_calls": [{"name": "get_project_details", "ok": true, "status": "ok", "ms": 41}],
+               "tokens": {"input": 8261, "output": 640}, "first_token_ms": 957, "latency_ms": 4140, "fallback": null, "truncated": false}}
+```
+`answer/mode/intents/sources/retrieval_ms/grounded` keep their earlier names (`mode` is now `"agent"`; `intents` lists the tools used). Tool arguments, prompts and record text never appear in `execution`.
+Errors: 422 (bad mode/body), 403 (private without token), 429 (rate limit or mode busy), 502 (assistant unavailable; no provider detail), 503 (not configured). `/search` is unchanged and still direct retrieval.
+
+### `POST /api/knowledge/ask/stream` (server-sent events)
+
+`event: agent` (activity, below) · `event: delta` `{"text": "..."}` · then `event: done` (the `/ask` payload) or `event: error` `{"message": "..."}`. Closing the connection cancels the run (and any running tool).
+
+### Activity events
+
+`agent.started`, `agent.mode_selected`, `agent.fallback`, `knowledge.search_started|completed` (search tools), `tool.started|completed|failed` (the rest),
+`agent.response_started`, `agent.completed`, `agent.cancelled`, `agent.failed`. Fields: `type`, `session_id`, `turn_id`, `generation_id`, `tool`, `duration_ms`, `status`
+(`ok|error|timeout|rejected|cancelled`), `summary` (generic, never arguments or content), `ts`. Never included: prompts, chain-of-thought, tool arguments, record text, credentials.
+On the voice WebSocket they arrive as `{"type": "agent_event", "event": "tool.completed", ...}` (`AGENT_EVENTS_TO_BROWSER`); the current UI ignores unknown message types.
+
+### Voice
+
+`Session` is unchanged apart from taking an `agent_runtime`: its LLM stage becomes `AgentVoiceLLM`, which yields only spoken text, so the sentence chunker, TTS, barge-in, generation ids and playback acks work as before.
+Tool requests never reach the TTS. A short lead-in ("Let me check.") may be spoken before a lookup. The Session cancels the answer task on new speech, barge-in or disconnect; the cancellation lands inside the model stream or the running tool, which are both closed.
+Voice uses `VOICE_AGENT_MODE` (default quick). Set `AGENT_VOICE_ENABLED=false` to return to the direct path.
+
+### Evaluation
+
+`docker compose exec -e PYTHONPATH=/srv app python scripts/agent_eval.py` runs ten visitor questions across the three modes with real Claude calls and real tools and writes `docs/agent_eval_results.json`
+(copy it out of the container: `docker compose cp app:/tmp/eval.json docs/`; use `--out`). Cost is shown only if you supply prices (`AGENT_PRICES_JSON`).
+Live tests: `RUN_LIVE_TESTS=1 docker compose run --rm -e RUN_LIVE_TESTS=1 app pytest tests/test_agent_live.py`.
