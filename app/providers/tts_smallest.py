@@ -177,6 +177,7 @@ class SmallestTTS(TTSProvider):
         self._done = False
         self._failed = False
         self._got_audio = False
+        self._ttfb_seen = 0
         self._retried = False
         self._texts: list[str] = []  # everything queued for this answer (to resend after a stalled connection)
         self._cur_req = ""  # server request_id of the request whose audio is arriving
@@ -421,7 +422,10 @@ class SmallestTTS(TTSProvider):
                     self._cur_req = rid
                     if self._send_times:
                         ttfb = (time.monotonic() - self._send_times.popleft()) * 1000
-                        log.info("tts_ttfb", extra={"ttfb_ms": round(ttfb), "server_request_id": rid,
+                        self._ttfb_seen += 1
+                        # request #1 of an answer measures the service; #2, #3... also wait for the earlier requests'
+                        # audio (the service renders one request at a time per connection)
+                        log.info("tts_ttfb", extra={"ttfb_ms": round(ttfb), "request_no": self._ttfb_seen, "server_request_id": rid,
                                                     "server_session_id": frame.get("session_id", "")})
                 if audio and not self._failed:
                     if not self._got_audio:

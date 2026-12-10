@@ -597,3 +597,13 @@ def test_p99_appears_once_there_are_enough_samples():
 def test_endpoints_can_be_switched_off():
     c = TestClient(create_app(Settings(_env_file=None, metrics_enabled=False, debug_endpoints_enabled=False)))
     assert c.get("/metrics").status_code == 404 and c.get("/api/debug/summary").status_code == 404
+
+
+def test_turn_record_carries_llm_attempts_and_request_id():
+    hub = new_hub()
+    sm = SessionMetrics(hub, "s")
+    tm = sm.begin_turn(1)
+    tm.t.update(full_timeline())
+    tm.llm_attempts, tm.llm_request_id = 2, "req_abc"
+    rec = sm.finish(1, "completed")
+    assert rec["llm_attempts"] == 2 and rec["llm_request_id"] == "req_abc"

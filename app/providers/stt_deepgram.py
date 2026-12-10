@@ -17,6 +17,7 @@ Protocol facts this code relies on:
   * Audio may be sent at most ~1.25x real time, so replaying a backlog is paced.
 """
 import asyncio
+from array import array
 import contextlib
 import json
 import logging
@@ -62,7 +63,9 @@ class DeepgramConfig:
     reconnect_max_s: float = 5.0
     max_reconnects: int = 5
     buffer_max_s: float = 10.0
-    open_timeout_s: float = 10.0
+    open_timeout_s: float = 4.0  # measured handshake: 0.9-1.8 s; one attempt hung the full 10 s, stalling the first turn
+    replay_silence_rms: int = 120  # backlog chunks quieter than this (and not near speech) are not replayed
+    replay_pad_chunks: int = 15  # keep this many chunks around speech (~300 ms of 20 ms frames)
     ping_interval_s: float = 2.0
     ping_timeout_s: float = 5.0
     replay_speed: float = 1.2  # backlog replay speed vs real time (API limit is 1.25)
@@ -190,6 +193,7 @@ class DeepgramSTT(STTProvider):
         try:
             while not self._closing:
                 try:
+                    t_connect = time.monotonic()
                     log.info("stt_connecting", extra={"attempt": attempt, "url": f"{self.cfg.url}?{self.cfg.query()}"})
                     async with connect(
                         f"{self.cfg.url}?{self.cfg.query()}",
@@ -201,6 +205,7 @@ class DeepgramSTT(STTProvider):
                         logger=_wire_log,
                     ) as ws:
                         self._ws = ws
+                        self._handshake_ms = round((time.monotonic() - t_connect) * 1000)
                         await self._replay_backlog(ws)
                         attempt = 0
                         keepalive = asyncio.create_task(self._keepalive_loop())
@@ -245,8 +250,36 @@ class DeepgramSTT(STTProvider):
         finally:
             self._emit(STTEvent("closed"))
 
+    def _trim_backlog_silence(self) -> int:
+        """Drop quiet chunks from the offline backlog (keeping a margin around speech): replay runs at only
+        ~1.2x real time, so every second of silence replayed is a second the transcript arrives late.
+        Returns the milliseconds dropped."""
+        chunks = list(self._backlog)
+        if not chunks:
+            return 0
+        loud = []
+        for c in chunks:
+            samples = array("h", c[: len(c) // 2 * 2])
+            loud.append(bool(samples) and (sum(x * x for x in samples) / len(samples)) ** 0.5 >= self.cfg.replay_silence_rms)
+        if not any(loud):
+            return 0  # nothing recognisable as speech: leave it alone (a quiet voice must not be thrown away)
+        keep = [False] * len(chunks)
+        pad = self.cfg.replay_pad_chunks
+        for i, is_loud in enumerate(loud):
+            if is_loud:
+                for j in range(max(0, i - pad), min(len(chunks), i + pad + 1)):
+                    keep[j] = True
+        dropped = 0
+        self._backlog = deque(c for c, k in zip(chunks, keep) if k)
+        for c, k in zip(chunks, keep):
+            if not k:
+                dropped += len(c)
+        self._backlog_bytes -= dropped
+        return round(dropped / 32)
+
     async def _replay_backlog(self, ws: ClientConnection) -> None:
         """Send audio buffered while we were offline, paced to <= replay_speed x real time."""
+        silence_dropped_ms = self._trim_backlog_silence()
         sent_s = 0.0
         t0 = time.monotonic()
         replayed = 0
@@ -265,7 +298,9 @@ class DeepgramSTT(STTProvider):
             self._finalize_pending = False
             await ws.send(json.dumps({"type": "Finalize"}))
         self._ready = True  # no await between the empty-check and this line: nothing can slip in
-        log.info("stt_connected", extra={"replayed_ms": round(replayed / 32), "dropped_ms": round(self.dropped_bytes / 32)})
+        log.info("stt_connected", extra={
+            "handshake_ms": getattr(self, "_handshake_ms", None), "replay_took_ms": round((time.monotonic() - t0) * 1000),
+            "replayed_ms": round(replayed / 32), "silence_trimmed_ms": silence_dropped_ms, "dropped_ms": round(self.dropped_bytes / 32)})
 
     async def _keepalive_loop(self) -> None:
         interval = self.cfg.keepalive_interval_s

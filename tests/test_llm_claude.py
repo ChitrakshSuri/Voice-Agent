@@ -203,3 +203,17 @@ def test_api_key_is_never_in_repr_or_logs(logs):
     run(collect(ClaudeLLM(cfg, client=client)))
     dump = "\n".join(f"{r.getMessage()} {r.__dict__}" for r in logs.records)
     assert KEY not in dump
+
+
+def test_a_slow_first_token_is_logged_with_attempts_and_request_id(logs, monkeypatch):
+    """Phase 10.1: the next 5-second outlier explains itself (retry backoff vs a slow service)."""
+    import app.providers.llm_claude as mod
+    monkeypatch.setattr(mod, "SLOW_FIRST_TOKEN_MS", 0)
+    deltas, stats = run(collect(make(FakeAnthropic([EnterError(overloaded())], ["Second try works."]))))
+    (slow,) = logs.find("llm_slow_first_token")
+    assert slow.attempts == 2 and slow.ttft_ms >= 0 and "request_id" in vars(slow)
+
+
+def test_a_normal_first_token_does_not_warn(logs):
+    run(collect(make(FakeAnthropic(["Hello."]))))
+    assert not logs.find("llm_slow_first_token")

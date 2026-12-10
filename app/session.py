@@ -275,7 +275,7 @@ class Session:
         leaked = self._hub.tasks_alive(self.session_id)  # every task we awaited has already run its done-callback
         if leaked:
             self._hub.task_leaks.inc(leaked)
-            log.warning("task_leak", extra={"alive": leaked})
+            log.warning("task_leak", extra={"alive": leaked, "tasks": self._hub.alive_detail(self.session_id)})
         log.info("session_closed", extra={
             "tasks_leaked": leaked,
             "duration_s": round(time.monotonic() - self._started_at, 3),
@@ -1028,6 +1028,9 @@ class Session:
             if not answer:
                 answer = self.settings.llm_fallback_text
                 self._emit_chunks(self._chunker.feed(answer), timing)
+        tm_llm = self._sm.get(aid)
+        if tm_llm is not None:
+            tm_llm.llm_attempts, tm_llm.llm_request_id = stats.attempts, stats.request_id
         self._emit_chunks(self._chunker.finish(), timing)  # flush the tail of the answer
         self._sm.mark(aid, "llm_done", once=True)
         self._put(self._chunk_q, EndOfAnswer(timing["count"], aid), "chunks")

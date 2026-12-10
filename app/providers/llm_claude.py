@@ -29,6 +29,8 @@ from app.utils.logging import get_logger
 
 log = get_logger("llm.claude")
 
+SLOW_FIRST_TOKEN_MS = 2500  # measured normal: 0.7-1.4 s
+
 # Failures worth retrying (before the first token): rate limit, overload / 5xx, connection problems.
 RETRYABLE = (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError)
 
@@ -166,6 +168,11 @@ class ClaudeLLM(LLMProvider):
             raise
         finally:
             stats.total_ms = (time.monotonic() - t0) * 1000
+            if stats.ttft_ms is not None and stats.ttft_ms > SLOW_FIRST_TOKEN_MS:
+                # the answer to "why was that turn slow?": attempts > 1 means retry backoff, otherwise Anthropic was slow
+                log.warning("llm_slow_first_token", extra={
+                    "ttft_ms": round(stats.ttft_ms), "attempts": stats.attempts, "request_id": stats.request_id,
+                    "input_tokens": stats.input_tokens, "error": stats.error})
             log.info("llm_turn", extra={
                 "model": self.cfg.model,
                 "ttft_ms": None if stats.ttft_ms is None else round(stats.ttft_ms),

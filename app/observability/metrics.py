@@ -49,6 +49,8 @@ class TurnMetrics:
     chunks: int = 0
     chunk_chars: int = 0
     stale_audio_dropped: int = 0
+    llm_attempts: int | None = None  # >1 means Claude was retried before the first token (adds seconds)
+    llm_request_id: str | None = None  # Anthropic's request id: what support asks for when a call was slow
     played_ms: float | None = None
     browser_receive_to_playback_ms: float | None = None  # measured inside the browser: no clock sync needed
     end_ns: int | None = None
@@ -108,7 +110,7 @@ class MetricsHub:
         self.recent: deque[dict] = deque(maxlen=keep)
         self._seen: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._sessions: dict[str, object] = {}
-        self._owner_tasks: dict[str, int] = {}
+        self._owner_tasks: dict[str, dict[asyncio.Task, str]] = {}  # owner -> live task -> kind
         self.store: TurnStore | None = None
         self._store_path = getattr(s, "metrics_db_path", "") if s is not None else ""
         self._retention_days = getattr(s, "metrics_retention_days", 30)
@@ -148,11 +150,15 @@ class MetricsHub:
         task is never reported only by asyncio's 'exception was never retrieved' at garbage collection."""
         self.task_events.inc(kind=kind, event="started")
         self.active_tasks.inc()
-        self._owner_tasks[owner] = self._owner_tasks.get(owner, 0) + 1
+        self._owner_tasks.setdefault(owner, {})[task] = kind
 
         def done(t: asyncio.Task) -> None:
             self.active_tasks.inc(-1)
-            self._owner_tasks[owner] = self._owner_tasks.get(owner, 1) - 1
+            live = self._owner_tasks.get(owner)
+            if live is not None:
+                live.pop(t, None)
+                if not live:
+                    del self._owner_tasks[owner]
             if t.cancelled():
                 self.task_events.inc(kind=kind, event="cancelled")
             elif t.exception() is not None:
@@ -164,7 +170,21 @@ class MetricsHub:
         return task
 
     def tasks_alive(self, owner: str) -> int:
-        return max(0, self._owner_tasks.get(owner, 0))
+        # A task that already finished counts as gone even if its done-callback has not run yet: callbacks are
+        # scheduled with call_soon, and awaiting a finished task does not yield to the loop, so the book-keeping
+        # can lag behind reality by one iteration. This was the source of the false `task_leak` warnings.
+        return sum(1 for t in self._owner_tasks.get(owner, ()) if not t.done())
+
+    def alive_detail(self, owner: str) -> list[dict]:
+        """What is still running for an owner: kind, task name and where it is suspended (no user data)."""
+        out = []
+        for t, kind in self._owner_tasks.get(owner, {}).items():
+            if t.done():
+                continue
+            frames = t.get_stack(limit=1)
+            where = f"{frames[0].f_code.co_name}:{frames[0].f_lineno}" if frames else "?"
+            out.append({"kind": kind, "name": (t.get_name() or "")[:60], "cancelling": bool(t.cancelling()), "at": where})
+        return out
 
     def provider_event(self, provider: str, event: str) -> None:
         self.provider_events.inc(provider=provider, event=event)
@@ -198,6 +218,7 @@ class MetricsHub:
             "barge_in_source": tm.barge_in_source, "chunks": tm.chunks,
             "avg_chunk_chars": round(tm.chunk_chars / tm.chunks, 1) if tm.chunks else None,
             "text_chars": tm.chunk_chars, "stale_audio_dropped": tm.stale_audio_dropped,
+            "llm_attempts": tm.llm_attempts, "llm_request_id": tm.llm_request_id,
             "played_ms": tm.played_ms,
             "metrics": {k: v for k, v in lat.items() if v is not None},
         }
@@ -207,7 +228,8 @@ class MetricsHub:
         level = log.warning if tm.status == "failed" else log.info
         level(f"turn_{tm.status}", extra={k: rec[k] for k in (
             "session_id", "turn_id", "generation_id", "status", "interrupted", "error_type", "browser_confirmed",
-            "barge_in_source", "chunks", "avg_chunk_chars", "text_chars", "stale_audio_dropped", "played_ms", "metrics")})
+            "barge_in_source", "chunks", "avg_chunk_chars", "text_chars", "stale_audio_dropped", "played_ms",
+            "llm_attempts", "llm_request_id", "metrics")})
         if self.store is not None:
             self.store.enqueue(row_from_record(rec))
         return rec

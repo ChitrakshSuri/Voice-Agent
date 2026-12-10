@@ -297,3 +297,29 @@ def test_close_while_still_connecting_cancels_cleanly():
         return events
 
     assert run(main())[-1].kind == "closed"
+
+
+def _quiet():
+    return bytes(640)
+
+
+def _loud():
+    import numpy as np
+    return np.full(320, 8000, dtype="<i2").tobytes()
+
+
+def test_offline_backlog_silence_is_trimmed_around_speech():
+    p = DeepgramSTT(cfg("ws://127.0.0.1:9/v1/listen", replay_pad_chunks=2))
+    chunks = [_quiet()] * 20 + [_loud()] * 5 + [_quiet()] * 20
+    for c in chunks:
+        p._buffer(c)
+    dropped_ms = p._trim_backlog_silence()
+    assert len(p._backlog) == 2 + 5 + 2  # speech plus a 2-chunk margin on each side
+    assert dropped_ms == (40 - 4) * 20 and p._backlog_bytes == 9 * 640
+
+
+def test_a_backlog_without_recognisable_speech_is_left_alone():
+    p = DeepgramSTT(cfg("ws://127.0.0.1:9/v1/listen"))
+    for _ in range(30):
+        p._buffer(_quiet())
+    assert p._trim_backlog_silence() == 0 and len(p._backlog) == 30
