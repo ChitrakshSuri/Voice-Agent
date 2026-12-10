@@ -56,11 +56,13 @@ class TTSStage:
         on_listening: Callable[[], Awaitable[None]],
         max_chars: int = 0,
         on_finished: Callable[[str], None] | None = None,
+        metrics_hook: Callable[[str, int], None] | None = None,
     ) -> None:
         self.tts = tts
         self._send_audio, self._send_text = send_audio, send_text
         self._on_speaking, self._on_listening = on_speaking, on_listening
         self.max_chars = max_chars  # 0 = unlimited
+        self._hook = metrics_hook  # sync, cheap: (event name, generation id); must never raise
         self._on_finished = on_finished  # sync; outcome: completed | no_audio | tts_failed | cancelled
         self.answer_id = 0
         self._cur: AnswerMetrics | None = None
@@ -124,6 +126,7 @@ class TTSStage:
         m.chunks += 1
         if m.first_chunk_ms is None:
             m.first_chunk_ms = _now_ms()
+            self._emit("tts_first_request", m.answer_id)
         await self.tts.speak(text)
 
     async def end_of_answer(self, answer_id: int) -> None:
@@ -143,6 +146,8 @@ class TTSStage:
         playing = _now_ms() < self._play_end_ms
         if (m is None or m.finished) and not playing:
             return  # nothing is being produced or played
+        cancelled_gen = self.answer_id  # the generation being cancelled (answer_id moves on below)
+        self._emit("tts_cancel_start", cancelled_gen)
         had_audio = self._audio_sent or playing
         if m is not None and not m.finished:
             self._finish("cancelled", schedule_listening=False, reason=reason)
@@ -152,14 +157,23 @@ class TTSStage:
         self._audio_sent = False
         self._play_end_ms = 0.0
         self._cancel_listen_timer()
-        self._cancel_task = asyncio.get_running_loop().create_task(self._do_cancel(had_audio))
+        self._cancel_task = asyncio.get_running_loop().create_task(self._do_cancel(had_audio, cancelled_gen))
 
-    async def _do_cancel(self, had_audio: bool) -> None:
+    async def _do_cancel(self, had_audio: bool, generation_id: int) -> None:
         if had_audio:
             with contextlib.suppress(Exception):
-                await self._send_text(ClearAudio().model_dump_json())  # browser drops its playback queue
+                # the browser drops its queue AND rejects any later chunk of this (or an older) generation
+                await self._send_text(ClearAudio(generation_id=generation_id).model_dump_json())
         with contextlib.suppress(Exception):
             await self.tts.cancel()
+        self._emit("tts_cancel_done", generation_id)
+
+    def _emit(self, name: str, generation_id: int) -> None:
+        if self._hook is not None:
+            try:
+                self._hook(name, generation_id)
+            except Exception:  # metrics must never break the voice path
+                log.exception("metrics_hook_failed", extra={"hook": name})
 
     # ---- state the session reads ----
     @property
@@ -172,7 +186,7 @@ class TTSStage:
         """An answer exists whose audio has not started (synthesizing) or has not finished."""
         return self._cur is not None and not self._cur.finished
 
-    def heard_chars(self) -> tuple[int, int]:
+    def heard_chars(self, played_ms: float | None = None) -> tuple[int, int]:
         """(characters of the answer the user has probably heard so far, characters sent to the TTS).
         An ESTIMATE from wall-clock playback time: audio plays at real time from the first frame.
         Call BEFORE cancel(): cancelling forgets the answer."""
@@ -182,7 +196,9 @@ class TTSStage:
         if m.first_audio_sent_ms is None or m.audio_bytes == 0:
             return 0, m.chars
         audio_ms = m.audio_bytes / 2 / self.tts.sample_rate * 1000
-        played_ms = max(0.0, min(audio_ms, _now_ms() - m.first_audio_sent_ms - PLAYBACK_LEAD_MS))
+        if played_ms is None:  # no browser report: estimate from wall-clock playback time
+            played_ms = _now_ms() - m.first_audio_sent_ms - PLAYBACK_LEAD_MS
+        played_ms = max(0.0, min(audio_ms, played_ms))
         if m.finished and not m.failed:  # all audio exists: chars per ms of THIS answer is known
             return int(m.chars * played_ms / audio_ms), m.chars
         return min(m.chars, int(played_ms / 1000 * FALLBACK_CHARS_PER_S)), m.chars
@@ -210,18 +226,22 @@ class TTSStage:
         m = self._cur
         if ev.kind == "audio":
             if m is None or m.failed:
+                self._emit("stale_audio", self.answer_id)  # audio of a cancelled/failed answer: dropped here
                 return
             now = _now_ms()
             if m.first_audio_rx_ms is None:
                 m.first_audio_rx_ms = now
+                self._emit("tts_first_audio_rx", m.answer_id)
             m.audio_bytes += len(ev.audio)
             ms = len(ev.audio) / 2 / self.tts.sample_rate * 1000
             self.audio_s_total += ms / 1000
             self._play_end_ms = max(self._play_end_ms, now + PLAYBACK_LEAD_MS) + ms
             self._producing = True
+            self._emit("tts_last_audio", m.answer_id)
             await self._send_audio(ev.audio)
             if m.first_audio_sent_ms is None:
                 m.first_audio_sent_ms = _now_ms()
+                self._emit("tts_first_audio_sent", m.answer_id)
                 self._audio_sent = True
                 await self._on_speaking()
         elif ev.kind == "done":

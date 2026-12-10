@@ -14,6 +14,7 @@ Every long-running task is started through `_supervise`: a crash is logged, the 
 """
 import asyncio
 import contextlib
+import struct
 import time
 import uuid
 from dataclasses import dataclass
@@ -27,13 +28,15 @@ from app.pipeline.audio_gate import AudioGate
 from app.pipeline.chunker import SentenceChunker
 from app.pipeline.conversation import Conversation
 from app.pipeline.conversation_state import ConversationMachine, Event, Result, State as CState
+from app.observability import MetricsHub, SessionMetrics, get_hub
 from app.pipeline.preroll import PreRollBuffer
+from app.pipeline.response_context import ResponseContext
 from app.pipeline.tts_stage import TTSStage
 from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, TurnEnd, TurnEvent
 from app.pipeline.vad_model import SileroModel, SileroVadStream
 from app.pipeline.vad_state import VadConfig, VadEvent, VadStateMachine
 from app.prompts import load_system_prompt
-from app.protocol import (AudioFormat, BargeInHint, Error, Features, Interrupted, PlaybackEnded, PlaybackStarted,
+from app.protocol import (AudioFormat, AudioReceived, BargeInHint, Error, Features, Interrupted, PlaybackEnded, PlaybackStarted,
                           Ping, Pong, State, Transcript, Vad, parse_control)
 from app.providers.llm_base import LLMProvider, LLMStats
 from app.providers.stt_base import STTEvent, STTProvider
@@ -60,6 +63,7 @@ class Chunk:
     text: str
     ms_since_turn_end: float
     answer_id: int = 0
+    enq_ns: int = 0  # when it entered the chunk queue (queue-delay metric)
 
 
 @dataclass(frozen=True)
@@ -92,10 +96,19 @@ class Session:
         stt_factory: Callable[[], STTProvider] | None = None,
         llm: LLMProvider | None = None,
         tts_factory: Callable[[], TTSProvider] | None = None,
+        hub: MetricsHub | None = None,
     ) -> None:
         self.ws = ws
         self.settings = settings
         self.session_id = uuid.uuid4().hex[:12]
+        self._hub = hub or get_hub()
+        self._sm = SessionMetrics(self._hub, self.session_id)
+        self._resp: ResponseContext | None = None  # the response (generation) currently being produced/played
+        self._last_frame_ns = 0
+        self._last_turn_index = 0
+        self._frames_in = 0
+        self._browser_stale_seen = 0
+        self._wd_audio_hits = 0
         self._started_at = 0.0
         self._closed = False
         self._stopping = False  # a limit was hit: stop feeding the pipeline
@@ -117,7 +130,7 @@ class Session:
         # VAD stage
         self._vad_model = vad_model
         self._vad_config = vad_config or vad_config_from_settings(settings)
-        self._audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=AUDIO_QUEUE_MAX)
+        self._audio_q: asyncio.Queue[tuple[int, bytes]] = asyncio.Queue(maxsize=AUDIO_QUEUE_MAX)  # (enqueue ns, frame)
         self._audio_task: asyncio.Task | None = None
         self._vad_stream: SileroVadStream | None = None
         self._vad_sm = VadStateMachine(self._vad_config)
@@ -135,9 +148,10 @@ class Session:
 
         # Turn detection
         self._turn = TurnDetector(settings.turn_stt_timeout_ms)
-        self._turn_q: asyncio.Queue[tuple[TurnEnd, float]] = asyncio.Queue()  # (turn, when its speech began)
+        self._turn_q: asyncio.Queue[tuple[TurnEnd, float]] = asyncio.Queue(maxsize=settings.turn_queue_max)  # (turn, when its speech began)
         self._turn_task: asyncio.Task | None = None
         self._turn_timer: asyncio.TimerHandle | None = None
+        self._wd_task: asyncio.Task | None = None
 
         # LLM stage (needs STT: its input is the finished turn)
         self._llm = llm
@@ -151,7 +165,7 @@ class Session:
 
         # Chunker stage: LLM deltas -> sentence chunks -> queue (TTS will consume it later)
         self._chunker = SentenceChunker(settings.first_chunk_min_words, settings.max_chunk_chars)
-        self._chunk_q: asyncio.Queue[Chunk | EndOfAnswer] = asyncio.Queue()
+        self._chunk_q: asyncio.Queue[Chunk | EndOfAnswer] = asyncio.Queue(maxsize=settings.chunk_queue_max)
         self._chunk_task: asyncio.Task | None = None
 
         # Speech output stage (TTS): needs the LLM; with ECHO_ENABLED (debug) the player is busy with the echo
@@ -167,6 +181,8 @@ class Session:
             self._llm = None  # the LLM's input is the turn detector's output
         log.info("session_started", extra={
             "vad": self._vad_model is not None, "stt": stt_on, "llm": self._llm is not None})
+        self._hub.register_session(self.session_id, self)
+        await self._hub.ensure_started()
         if self._llm is not None:
             self._system_prompt = await asyncio.to_thread(load_system_prompt, self.settings.llm_system_prompt_path)
         if self._vad_model is not None:
@@ -183,6 +199,8 @@ class Session:
                         await self._start_tts()
                     self._chunk_task = self._supervise("chunks", self._chunk_loop)
             self._audio_task = self._supervise("audio", self._audio_loop)
+            if self._llm is not None and self.settings.watchdog_interval_s > 0:
+                self._wd_task = self._supervise("watchdog", self._watchdog_loop)
             self._fire(Event.START, "session_started")
 
     async def close(self) -> None:
@@ -192,11 +210,18 @@ class Session:
         if self._closed:
             return
         self._closed = True
+        try:
+            await self._close_steps()
+        finally:  # even if this task is cancelled mid-shutdown, the session is accounted for
+            self._log_closed()
+
+    async def _close_steps(self) -> None:
         self._fire(Event.DISCONNECT, "session_closing")
         if self._turn_timer is not None:
             self._turn_timer.cancel()
         self._cancel_timers()
-        for t in list(self._bg):
+        bg = list(self._bg)
+        for t in bg:
             t.cancel()
 
         async def step(name: str, coro) -> None:
@@ -207,6 +232,9 @@ class Session:
             except Exception:
                 log.exception("close_step_failed", extra={"step": name})
 
+        if bg:
+            await step("background", asyncio.gather(*bg, return_exceptions=True))
+        await step("watchdog", self._cancel(self._wd_task))
         await step("audio", self._cancel(self._audio_task))
         if self._stt is not None:
             await step("stt_close", self._stt.close())  # flushes, then its event stream ends with `closed`
@@ -240,7 +268,16 @@ class Session:
                 await self.ws.close()
             except Exception:  # peer already gone; nothing to do
                 pass
+
+    def _log_closed(self) -> None:
+        self._sm.finish_all("cancelled", "disconnect")  # a turn still open at close (normally finished by DISCONNECT)
+        self._hub.unregister_session(self.session_id)
+        leaked = self._hub.tasks_alive(self.session_id)  # every task we awaited has already run its done-callback
+        if leaked:
+            self._hub.task_leaks.inc(leaked)
+            log.warning("task_leak", extra={"alive": leaked})
         log.info("session_closed", extra={
+            "tasks_leaked": leaked,
             "duration_s": round(time.monotonic() - self._started_at, 3),
             "state_totals_ms": self.machine.totals(),
             "transitions": self.machine.transitions,
@@ -251,7 +288,10 @@ class Session:
     def _fire(self, event: Event, reason: str = "", **context) -> Result:
         """Apply an event to the machine. On a real state change: re-arm the per-state timers and tell the browser."""
         res = self.machine.fire(event, reason, **context)
-        if res.legal:
+        if not res.legal:
+            self._hub.illegal_transitions.inc()
+        else:
+            self._metrics_transition(res, event, reason)
             if res.changed:
                 self._cancel_timers()
                 if res.to_state in (CState.LISTENING, CState.THINKING, CState.SPEAKING, CState.INTERRUPTED):
@@ -266,8 +306,33 @@ class Session:
                 self._arm("interrupt", self.settings.interrupt_clear_timeout_ms / 1000, self._on_interrupt_clear_timeout)
         return res
 
+    def _metrics_transition(self, res, event: Event, reason: str) -> None:
+        """Close the open turn's metrics when the state machine says the answer is over (one record per turn)."""
+        cur = self._sm.current()
+        if cur is None:
+            return
+        g = cur.generation_id
+        fs, ts = res.from_state, res.to_state
+        if event == Event.DISCONNECT:
+            self._sm.finish(g, "cancelled", "disconnect")
+        elif event == Event.SPEECH_START and fs == CState.THINKING and ts == CState.LISTENING:
+            self._sm.finish(g, "cancelled", "new_speech")  # user spoke again before audio: cancel-and-merge
+        elif fs == CState.INTERRUPTED and ts in (CState.LISTENING, CState.THINKING):
+            self._sm.finish(g, "interrupted")
+        elif event == Event.ERROR and ts == CState.LISTENING:
+            self._sm.finish(g, "failed", reason.split("_crashed")[0] if "_crashed" in reason else "other")
+        elif fs == CState.SPEAKING and ts == CState.LISTENING and event == Event.PLAYBACK_ENDED:
+            self._sm.finish(g, "completed")
+        elif fs == CState.THINKING and ts == CState.LISTENING and event == Event.TTS_FINISHED:
+            if reason == "tts_failed":
+                self._sm.finish(g, "failed", "tts")
+            else:
+                self._sm.finish(g, "completed")  # text-only or empty answer: nothing was spoken
+
     def _spawn(self, coro, name: str) -> asyncio.Task:
         task = asyncio.get_running_loop().create_task(coro, name=f"{name}-{self.session_id}")
+        self._hub.track(task, {"state-msg": "state_msg", "fallback": "fallback", "interrupted-msg": "state_msg",
+                               "tts-crash": "tts"}.get(name, "other"), self.session_id)
         self._bg.add(task)
         task.add_done_callback(self._bg.discard)
         return task
@@ -314,8 +379,14 @@ class Session:
             return  # the user spoke in the meantime
         text = self.settings.llm_fallback_text
         self._discard_chunks()
+        old = self._answer_id
         self._answer_id += 1
         aid = self._answer_id
+        self._sm.rekey(old, aid)  # same turn, new generation; the turn will be recorded as failed
+        tm = self._sm.get(aid)
+        if tm is not None:
+            tm.error_type = "thinking_timeout"
+        self._resp = ResponseContext(aid, tm.turn_id if tm else f"t{self._sm.seq}")
         self._tts_done = self._pb_started = self._browser_playing = False
         self._spoken_chunks = [text]
         await self._send_assistant(text, final=True)
@@ -323,8 +394,8 @@ class Session:
             self._fire(Event.TTS_FINISHED, "thinking_timeout_text_only")
             return
         self._stage.begin_answer(aid, _now_ms())
-        self._chunk_q.put_nowait(Chunk(0, text, 0.0, aid))
-        self._chunk_q.put_nowait(EndOfAnswer(1, aid))
+        self._put(self._chunk_q, Chunk(0, text, 0.0, aid, time.perf_counter_ns()), "chunks")
+        self._put(self._chunk_q, EndOfAnswer(1, aid), "chunks")
 
     def _speaking_deadline_ms(self) -> float:
         end = self._stage.playback_end_ms if self._stage is not None else 0.0
@@ -350,6 +421,28 @@ class Session:
             self._stage.cancel("speaking_timeout")  # the provider stalled: stop it and clear the browser
         self._fire(Event.PLAYBACK_ENDED, "safety_timeout")
 
+    # ---- browser acknowledgements ----
+    def _is_current_generation(self, generation_id: int | None) -> bool:
+        """None = an older client that does not tag its acks: treated as current."""
+        return generation_id is None or generation_id == self._answer_id
+
+    def _ack_turn(self, generation_id: int | None):
+        return self._sm.get(generation_id if generation_id is not None else self._answer_id)
+
+    def _note_browser(self, msg) -> None:
+        """RTT and the browser's count of rejected (stale) chunks, as reported with an acknowledgement."""
+        rtt = getattr(msg, "rtt_ms", None)
+        if rtt is not None:
+            self._sm.rtt_ms = rtt
+        stale = getattr(msg, "stale_dropped", None)
+        if stale is not None and stale > self._browser_stale_seen:
+            delta = stale - self._browser_stale_seen
+            self._browser_stale_seen = stale
+            self._hub.stale_audio.inc(delta, where="browser")
+            tm = self._sm.current()
+            if tm is not None:
+                tm.stale_audio_dropped += delta
+
     # ---- playback truth: what the browser reports ----
     def _on_playback_started(self) -> None:
         self._browser_playing = True
@@ -369,11 +462,12 @@ class Session:
             self._fire(Event.PLAYBACK_ENDED, "clear_timeout")
 
     # ---- barge-in ----
-    def _heard_text(self) -> str:
-        """The part of the current answer the user has probably heard, cut at a word boundary."""
+    def _heard_text(self, played_ms: float | None = None) -> str:
+        """The part of the current answer the user has probably heard, cut at a word boundary.
+        `played_ms`: what the browser says it actually played (else estimated from wall-clock time)."""
         if self._stage is None:
             return ""
-        heard, sent = self._stage.heard_chars()
+        heard, sent = self._stage.heard_chars(played_ms)
         text = " ".join(self._spoken_chunks)
         if sent <= 0 or heard <= 0:
             return ""
@@ -385,11 +479,20 @@ class Session:
             head = head.rsplit(None, 1)[0] if len(head.split()) > 1 else ""
         return head.strip()
 
-    def _try_barge_in(self, reason: str) -> bool:
+    def _try_barge_in(self, reason: str, played_ms: float | None = None) -> bool:
         """The user is speaking over the agent. Returns True if the agent was interrupted."""
         if self._llm is None or self._stage is None or not self.machine.can(Event.USER_BARGE_IN):
             return False
-        heard = self._heard_text()  # measure BEFORE cancelling: cancelling forgets the answer
+        tm = self._sm.current()
+        if tm is not None:
+            tm.mark("barge_in", once=True)
+            tm.interrupted = True
+            tm.barge_in_source = "browser_hint" if reason == "browser_hint" else "vad"
+            if reason == "browser_hint":
+                tm.mark("playback_stopped", once=True)  # the browser had already cut playback before telling us
+        if self._resp is not None:
+            self._resp.cancelled = True
+        heard = self._heard_text(played_ms)  # measure BEFORE cancelling: cancelling forgets the answer
         self._fire(Event.USER_BARGE_IN, reason, heard_chars=len(heard))
         self._interrupt_answer(heard)
         return True
@@ -455,7 +558,9 @@ class Session:
 
     # ---- supervision ----
     def _supervise(self, name: str, factory, restartable: bool = True) -> asyncio.Task:
-        return asyncio.create_task(self._guard(name, factory, restartable), name=f"{name}-{self.session_id}")
+        task = asyncio.create_task(self._guard(name, factory, restartable), name=f"{name}-{self.session_id}")
+        return self._hub.track(task, name if name in ("audio", "stt", "turn", "chunks", "watchdog") else "other",
+                               self.session_id)
 
     async def _guard(self, name: str, factory, restartable: bool) -> None:
         """Run a stage loop; if it crashes, log it, go to the safe state, tell the browser, restart it (bounded)."""
@@ -507,14 +612,17 @@ class Session:
                 except asyncio.TimeoutError:
                     if remaining <= idle:
                         log.warning("max_session_reached", extra={"max_session_s": max_s})
+                        self._hub.ws_disconnects.inc(reason="max_session")
                         await self._end_with(MAX_SESSION_CLOSE_CODE, "max_session", "Session time limit reached.")
                     else:
                         log.warning("idle_timeout", extra={"timeout_s": idle})
+                        self._hub.ws_disconnects.inc(reason="idle_timeout")
                         await self.ws.close(code=IDLE_CLOSE_CODE, reason="idle timeout")
                     return
 
                 if message["type"] == "websocket.disconnect":
                     log.info("client_disconnected", extra={"code": message.get("code")})
+                    self._hub.ws_disconnects.inc(reason="client")
                     return
                 if self._stopping:  # a limit closed the socket from another task
                     return
@@ -524,10 +632,12 @@ class Session:
                     await self._on_text(message["text"])
         except WebSocketDisconnect:
             log.info("client_disconnected")
+            self._hub.ws_disconnects.inc(reason="client")
 
     async def _end_with(self, code: int, error_code: str, message: str) -> None:
         """Tell the browser why, then close with a code it will not auto-reconnect on."""
         self._stopping = True
+        self._hub.ws_disconnects.inc(reason="limit")
         with contextlib.suppress(Exception):
             await self._send_text(Error(code=error_code, message=message).model_dump_json())
             await self.ws.close(code=code, reason=error_code)
@@ -547,14 +657,17 @@ class Session:
             await self._send_bytes(data)
         if self._audio_task is None:
             return
+        now_ns = time.perf_counter_ns()
+        self._last_frame_ns = now_ns
         if self._audio_q.full():  # pipeline fell >5 s behind: drop the oldest frame, keep going
             self._audio_q.get_nowait()
+            self._hub.audio_overflow.inc()
             if not self._overflowed:
                 self._overflowed = True
                 log.warning("audio_queue_overflow")
         else:
             self._overflowed = False
-        self._audio_q.put_nowait(data)
+        self._audio_q.put_nowait((now_ns, data))
 
     async def _on_text(self, text: str) -> None:
         try:
@@ -564,15 +677,38 @@ class Session:
             return
         if isinstance(msg, Ping):
             await self._send_text(Pong().model_dump_json())
+        elif isinstance(msg, AudioReceived):
+            self._note_browser(msg)
+            tm = self._ack_turn(msg.generation_id)
+            if tm is not None:
+                tm.mark("browser_audio_received", once=True)
         elif isinstance(msg, PlaybackStarted):
-            log.info("browser_playback_started")
-            self._on_playback_started()
+            log.info("browser_playback_started", extra={"generation_id": msg.generation_id})
+            self._note_browser(msg)
+            tm = self._ack_turn(msg.generation_id)
+            if tm is not None:
+                # the audio becomes audible `audible_in_ms` after the browser sent this message
+                tm.mark("browser_playback_started", time.perf_counter_ns() + int((msg.audible_in_ms or 0) * 1e6), once=True)
+                tm.browser_receive_to_playback_ms = msg.receive_to_start_ms
+            if self._is_current_generation(msg.generation_id):
+                self._on_playback_started()
         elif isinstance(msg, PlaybackEnded):
-            log.info("browser_playback_ended")
-            self._on_playback_ended()
+            log.info("browser_playback_ended", extra={"generation_id": msg.generation_id, "reason": msg.reason})
+            self._note_browser(msg)
+            tm = self._ack_turn(msg.generation_id)
+            if tm is not None:
+                tm.mark("playback_stopped" if msg.reason == "flushed" else "browser_playback_ended", once=True)
+                if msg.played_ms is not None:
+                    tm.played_ms = msg.played_ms
+            if self._resp is not None and msg.generation_id == self._resp.generation_id and msg.played_ms is not None:
+                self._resp.played_until_ms = int(msg.played_ms)
+            if self._is_current_generation(msg.generation_id):  # an ack for an older generation must not move the state
+                self._on_playback_ended()
         elif isinstance(msg, BargeInHint):
             if self.settings.barge_in_enabled and self.settings.barge_in_browser_hint:
-                if not self._try_barge_in("browser_hint"):
+                if not self._is_current_generation(msg.generation_id):
+                    log.info("barge_in_hint_ignored", extra={"state": self.machine.state.value, "why": "stale_generation"})
+                elif not self._try_barge_in("browser_hint", msg.played_ms):
                     log.info("barge_in_hint_ignored", extra={"state": self.machine.state.value})
         else:
             log.debug("ignored_control_message", extra={"msg_type": msg.type})
@@ -583,7 +719,11 @@ class Session:
         in_thread = self.settings.vad_inference_in_thread
         try:
             while not self._stopping:
-                frame = await self._audio_q.get()
+                enq_ns, frame = await self._audio_q.get()
+                self._frames_in += 1
+                if self._frames_in % 50 == 0:  # sample: how long a frame waited for the audio loop (cheap, not per frame)
+                    self._hub.h_qdelay.observe((time.perf_counter_ns() - enq_ns) / 1e9, queue="audio")
+                    self._hub.observe_queue("audio", self._audio_q.qsize())
                 self._audio_ms += len(frame) / BYTES_PER_MS  # END time of this frame
                 self._preroll.push(frame)  # always, before the VAD sees this frame
                 was_open = self._gate.is_open(self._audio_ms)
@@ -621,8 +761,13 @@ class Session:
                         self._stage.cancel("new_speech")  # text already sent to TTS, no audio yet
                     self._fire(Event.SPEECH_START, "user_speaking")
             if self._stt is not None:
+                now_ns = time.perf_counter_ns()
                 if not self._turn.active:
                     self._turn_started_ms = _now_ms()  # a new burst begins (a merged one keeps its first start)
+                    self._sm.burst_reset()
+                self._sm.burst_mark("speech_start", now_ns)
+                # the VAD confirms speech `detected - onset` ms after it began: the real onset is that much earlier
+                self._sm.burst_mark("speech_onset", now_ns - int((ev.detected_ms - ev.t_ms) * 1e6), once=True)
                 if self._gate.on_speech_start(self._audio_ms):
                     await self._stt_send(backlog)  # gate was closed: start with the pre-roll
                 self._dispatch_turn(self._turn.on_speech_start(_now_ms()))
@@ -639,6 +784,11 @@ class Session:
             })
             await self._send_text(Vad(speaking=False).model_dump_json())
             if self._stt is not None:
+                now_ns = time.perf_counter_ns()
+                self._sm.burst_mark("speech_end", now_ns)
+                # the VAD waits min_silence_ms before firing: speech physically ended that long before now
+                self._sm.burst_mark("speech_offset", now_ns - int((ev.detected_ms - ev.t_ms) * 1e6))
+                self._sm.burst_mark("last_audio_frame", self._last_frame_ns)
                 self._gate.on_speech_end(self._audio_ms)
                 if not self._stt_dead:
                     await self._stt.finalize()  # flush the last words now
@@ -673,9 +823,11 @@ class Session:
     async def _on_stt_event(self, ev: STTEvent) -> None:
         now = _now_ms()
         if ev.kind == "interim":
+            self._sm.burst_mark("stt_interim", once=True)
             await self._send_transcript(ev.text, final=False)
             self._dispatch_turn(self._turn.on_interim(ev.text, now))
         elif ev.kind == "final":
+            self._sm.burst_mark("stt_final")
             if ev.text:
                 await self._send_transcript(ev.text, final=True)
             self._dispatch_turn(self._turn.on_final(ev.text, now, ev.speech_final, ev.from_finalize))
@@ -698,7 +850,8 @@ class Session:
     def _dispatch_turn(self, events: list[TurnEvent]) -> None:
         for ev in events:
             if isinstance(ev, TurnEnd):
-                self._turn_q.put_nowait((ev, self._turn_started_ms))
+                self._sm.burst_mark("turn_end")
+                self._put(self._turn_q, (ev, self._turn_started_ms), "turn")
             elif isinstance(ev, LateTranscript):
                 log.warning("late_transcript_dropped", extra={"chars": len(ev.text)})
             elif isinstance(ev, EmptyTurn):
@@ -724,6 +877,11 @@ class Session:
         """Consumes finished turns. Phase 5 replaces the body with the LLM call."""
         while True:
             turn, started_ms = await self._turn_q.get()
+            if turn.turn_index <= self._last_turn_index:  # the same turn twice: never answer it again
+                self._hub.duplicate_turns.inc()
+                log.warning("duplicate_turn_ignored", extra={"turn": turn.turn_index})
+                continue
+            self._last_turn_index = turn.turn_index
             extra = {
                 "turn": turn.turn_index, "reason": turn.reason,
                 "speech_end_to_final_ms": round(turn.speech_end_to_final_ms),
@@ -764,6 +922,8 @@ class Session:
         if task is None or task.done() or self._inflight_text is None:
             return  # nothing generating (or the answer already completed): a normal new turn
         log.info("llm_cancelled_new_speech")
+        if self._resp is not None:
+            self._resp.cancelled = True
         if self._stage is not None:
             self._stage.cancel("new_speech")  # also stops speech already queued for the cancelled answer
         self._conv.discard_last_user()  # the question is re-added, merged, with the next turn
@@ -791,20 +951,25 @@ class Session:
             return
         if merged:
             log.info("turn_merged", extra={"chars": len(text)})
-        self._fire(Event.TURN_END, "answer_started")
-        self._llm_task = asyncio.create_task(self._llm_main(text), name=f"llm-{self.session_id}")
+        self._fire(Event.TURN_END, "answer_started")  # (finishes the metrics of an interrupted turn first)
+        self._answer_id += 1  # one generation per answer: its id travels with every audio frame and ack
+        gen = self._answer_id
+        tm = self._sm.begin_turn(gen)
+        self._resp = ResponseContext(gen, tm.turn_id)
+        self._llm_task = self._hub.track(
+            asyncio.create_task(self._llm_main(text, gen), name=f"llm-{self.session_id}"), "llm", self.session_id)
 
-    async def _llm_main(self, text: str) -> None:
+    async def _llm_main(self, text: str, gen: int) -> None:
         """Supervisor for one answer: a crash here must not take the session down."""
         try:
-            await self._run_llm_turn(text)
+            await self._run_llm_turn(text, gen)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("stage_crashed", extra={"stage": "llm"})
             await self._on_stage_crash("llm")
 
-    async def _run_llm_turn(self, text: str) -> None:
+    async def _run_llm_turn(self, text: str, gen: int) -> None:
         cap = self.settings.llm_max_calls_per_session
         if cap > 0 and self._llm_calls >= cap:
             log.warning("llm_call_limit_reached", extra={"limit": cap})
@@ -820,23 +985,27 @@ class Session:
         stats = LLMStats()
         answer = ""
         self._discard_chunks()  # nothing from a previous answer may reach the TTS stage
-        self._answer_id += 1
-        aid = self._answer_id
+        aid = gen
         self._tts_done = self._pb_started = self._browser_playing = False  # playback truth is per answer
         self._spoken_chunks = []
         if self._stage is not None:
             self._stage.begin_answer(aid, self._turn_end_ms)
         timing = {"first_delta_ms": None, "count": 0, "answer_id": aid}
+        self._sm.mark(aid, "llm_request")
         try:
             async for delta in self._llm.stream(self._system_prompt, history, stats):
                 if timing["first_delta_ms"] is None:
                     timing["first_delta_ms"] = _now_ms()
+                    self._sm.mark(aid, "llm_first_token", once=True)
                     if self._stage is not None:
                         self._stage.note_first_delta(aid)
                 answer += delta
                 await self._send_assistant(answer, final=False)  # the line grows live in the UI
                 self._emit_chunks(self._chunker.feed(delta), timing)
         except asyncio.CancelledError:
+            self._sm.mark(aid, "llm_cancelled", once=True)
+            if self._resp is not None and self._resp.generation_id == aid:
+                self._resp.cancelled = True
             self._discard_chunks()  # cancelled: pending text and queued chunks are dropped
             if self._cancel_mode == "barge_in":  # the user interrupted: keep what was said, mark where it was cut
                 self._cancel_mode = None
@@ -853,11 +1022,15 @@ class Session:
             raise
         except Exception:
             log.exception("llm_turn_crashed")
+            tm = self._sm.get(aid)
+            if tm is not None:
+                tm.error_type = "llm"  # the answer below is the fallback line: the turn counts as failed
             if not answer:
                 answer = self.settings.llm_fallback_text
                 self._emit_chunks(self._chunker.feed(answer), timing)
         self._emit_chunks(self._chunker.finish(), timing)  # flush the tail of the answer
-        self._chunk_q.put_nowait(EndOfAnswer(timing["count"], aid))
+        self._sm.mark(aid, "llm_done", once=True)
+        self._put(self._chunk_q, EndOfAnswer(timing["count"], aid), "chunks")
         self._inflight_text = None  # answered: from now on a new speech is a normal new turn
         if answer:
             self._conv.add_assistant(answer)
@@ -871,7 +1044,7 @@ class Session:
     def _emit_chunks(self, texts: list[str], timing: dict) -> None:
         for text in texts:
             now = _now_ms()
-            chunk = Chunk(timing["count"], text, round(now - self._turn_end_ms, 1), timing["answer_id"])
+            chunk = Chunk(timing["count"], text, round(now - self._turn_end_ms, 1), timing["answer_id"], time.perf_counter_ns())
             if chunk.index == 0 and timing["first_delta_ms"] is not None:
                 log.info("first_chunk", extra={
                     "first_chunk_ms": round(now - timing["first_delta_ms"], 1),  # first LLM delta -> first chunk
@@ -879,7 +1052,12 @@ class Session:
                     "chunk_ms_since_turn_end": chunk.ms_since_turn_end,
                 })
             timing["count"] += 1
-            self._chunk_q.put_nowait(chunk)
+            tm = self._sm.get(timing["answer_id"])
+            if tm is not None:
+                tm.mark("first_chunk", once=True)
+                tm.chunks += 1
+                tm.chunk_chars += len(text)
+            self._put(self._chunk_q, chunk, "chunks")
 
     def _discard_chunks(self) -> None:
         """Forget pending chunker text and drain the queue (new speech, cancellation, disconnect)."""
@@ -896,6 +1074,8 @@ class Session:
                 if self._stage is not None:
                     await self._stage.end_of_answer(item.answer_id)
                 continue
+            if item.enq_ns:
+                self._hub.h_qdelay.observe((time.perf_counter_ns() - item.enq_ns) / 1e9, queue="chunks")
             extra = {"index": item.index, "ms_since_turn_end": item.ms_since_turn_end, "chars": len(item.text)}
             if self.settings.log_transcripts:
                 extra["text"] = item.text
@@ -905,25 +1085,83 @@ class Session:
                     self._spoken_chunks.append(item.text)
                 await self._stage.speak(item.answer_id, item.text)
 
+    # ---- bounded queues, depths, watchdog ----
+    def _put(self, q: asyncio.Queue, item, name: str) -> bool:
+        """put_nowait on a bounded queue: if it is full the item is dropped and counted, never allowed to grow."""
+        try:
+            q.put_nowait(item)
+            return True
+        except asyncio.QueueFull:
+            self._hub.queue_drops.inc(queue=name)
+            log.error("queue_full_drop", extra={"queue": name, "max": q.maxsize})
+            return False
+
+    def queue_depths(self) -> dict[str, int]:
+        depths = {"audio": self._audio_q.qsize(), "turn": self._turn_q.qsize(), "chunks": self._chunk_q.qsize(), "tts_events": 0}
+        ev = getattr(getattr(self._stage, "tts", None), "_events", None)
+        if isinstance(ev, asyncio.Queue):
+            depths["tts_events"] = ev.qsize()
+        return depths
+
+    async def _watchdog_loop(self) -> None:
+        """Detects a stage that stopped draining and a state that lasted far too long. Cheap: one wake-up per interval."""
+        interval = self.settings.watchdog_interval_s
+        while True:
+            await asyncio.sleep(interval)
+            if self._audio_q.qsize() >= AUDIO_QUEUE_MAX * 0.8:
+                self._wd_audio_hits += 1
+                if self._wd_audio_hits == 2:  # twice in a row: the audio loop is not keeping up
+                    self._hub.stuck.inc(stage="audio")
+                    log.error("stuck_stage", extra={"stage": "audio", "depth": self._audio_q.qsize()})
+            else:
+                self._wd_audio_hits = 0
+            st = self.machine.state
+            if st in (CState.THINKING, CState.SPEAKING, CState.INTERRUPTED) and \
+                    self.machine.ms_in_state() / 1000 > self.settings.max_state_age_s:
+                self._hub.stuck.inc(stage="session")
+                log.error("stuck_state", extra={"state": st.value, "age_s": round(self.machine.ms_in_state() / 1000, 1)})
+                if self._stage is not None:
+                    self._stage.cancel("watchdog")
+                self._fire(Event.ERROR, "watchdog_stuck_state")
+
     # ---- TTS stage ----
+    def _on_tts_metric(self, name: str, gen: int) -> None:
+        """Hook from the TTS stage: a timestamp for the turn that owns generation `gen`."""
+        if name == "stale_audio":
+            self._hub.stale_audio.inc(where="server")
+            tm = self._sm.current()
+            if tm is not None:
+                tm.stale_audio_dropped += 1
+            return
+        self._sm.mark(gen, name, once=name != "tts_last_audio")
+
+    async def _send_agent_audio(self, data: bytes) -> None:
+        """Agent audio to the browser: 4-byte little-endian generation id + PCM16. The id is read BEFORE any await,
+        so a cancel racing this send cannot stamp the frame with the next generation."""
+        header = struct.pack("<I", self._stage.answer_id if self._stage is not None else 0)
+        await self._send_bytes(header + data)
+
     async def _start_tts(self) -> None:
         stage = TTSStage(
             self._tts_factory(),
-            send_audio=self._send_bytes,
+            send_audio=self._send_agent_audio,
             send_text=self._send_text,
             on_speaking=self._on_first_audio,
             on_listening=self._noop,  # the browser's playback_ended (or the safety timer) ends SPEAKING now
             max_chars=self.settings.tts_max_chars_per_session,
             on_finished=self._on_tts_outcome,
+            metrics_hook=self._on_tts_metric,
         )
         await stage.start()  # pre-connects the TTS socket while the user is still silent
         self._stage = stage
         if stage._loop_task is not None:
+            self._hub.track(stage._loop_task, "tts", self.session_id)
             stage._loop_task.add_done_callback(self._on_tts_loop_done)
         await self._send_text(AudioFormat(sample_rate=stage.sample_rate).model_dump_json())
         await self._send_text(Features(
             barge_in=self.settings.barge_in_enabled,
             browser_hint=self.settings.barge_in_enabled and self.settings.barge_in_browser_hint,
+            generation_header=True,
         ).model_dump_json())
 
     @staticmethod

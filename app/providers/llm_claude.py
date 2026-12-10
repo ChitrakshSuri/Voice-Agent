@@ -24,6 +24,7 @@ from pydantic import SecretStr
 
 from app.config import Settings
 from app.providers.llm_base import LLMProvider, LLMStats
+from app.observability import get_hub
 from app.utils.logging import get_logger
 
 log = get_logger("llm.claude")
@@ -135,6 +136,7 @@ class ClaudeLLM(LLMProvider):
                         return
                     stats.error = "FirstTokenTimeout"
                     log.warning("llm_first_token_timeout", extra={"timeout_s": self.cfg.first_token_timeout_s})
+                    get_hub().provider_event("claude", "timeout")
                     break  # not retried: waiting again would double the silence
                 except RETRYABLE as e:
                     stats.error = type(e).__name__
@@ -143,9 +145,11 @@ class ClaudeLLM(LLMProvider):
                         return
                     if attempt > self.cfg.max_retries:
                         log.error("llm_retries_exhausted", extra={"error": stats.error, "attempts": attempt})
+                        get_hub().provider_event("claude", "error")
                         break
                     delay = self._backoff_s(attempt, e)
                     log.warning("llm_retrying", extra={"error": stats.error, "attempt": attempt, "delay_s": round(delay, 2)})
+                    get_hub().provider_event("claude", "reconnect")  # a retry of the request
                     await asyncio.sleep(delay)
                 except anthropic.APIError as e:  # 400/401/403/404...: retrying cannot help
                     stats.error = type(e).__name__

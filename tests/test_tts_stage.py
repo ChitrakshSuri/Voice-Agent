@@ -161,7 +161,7 @@ def test_cancel_while_still_generating_clears_the_browser_and_stops_the_provider
             await asyncio.sleep(0.3)
             return r, n
     r, n = run(main())
-    assert {"type": "clear_audio"} in r.texts and len(r.audio) == n  # no stale audio afterwards
+    assert {"type": "clear_audio", "generation_id": 1} in r.texts and len(r.audio) == n  # tagged with the cancelled generation  # no stale audio afterwards
     assert [m.outcome for m in r.rec.find("turn_metrics")] == ["cancelled"]
     assert r.states == ["speaking"]  # never flipped to listening by the cancelled answer
 
@@ -177,7 +177,7 @@ def test_cancel_while_the_browser_is_still_playing_a_finished_answer_flushes_it(
             await asyncio.sleep(0.8)  # the scheduled `listening` must not fire for the cancelled answer
             return r
     r = run(main())
-    assert {"type": "clear_audio"} in r.texts and r.states == ["speaking"]
+    assert {"type": "clear_audio", "generation_id": 1} in r.texts and r.states == ["speaking"]
 
 
 def test_cancel_before_any_audio_sends_no_clear_audio():
@@ -190,7 +190,7 @@ def test_cancel_before_any_audio_sends_no_clear_audio():
             await asyncio.sleep(0.4)
             return r
     r = run(main())
-    assert {"type": "clear_audio"} not in r.texts and r.audio == []
+    assert not any(m.get("type") == "clear_audio" for m in r.texts) and r.audio == []
 
 
 def test_cancel_is_idempotent_and_a_noop_when_idle():

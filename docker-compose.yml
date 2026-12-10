@@ -10,6 +10,9 @@ services:
       - ./app:/srv/app              # live code reload during development
       - ./tests:/srv/tests          # new tests / fixtures visible without a rebuild
       - ./prompts:/srv/prompts      # edit the system prompt, applies from the next session
+      - voice-data:/srv/data        # SQLite metrics database survives restarts
+    environment:
+      - METRICS_DB_PATH=/srv/data/metrics.db
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
   web:                                # the browser client on http://localhost:3000 (nginx), talks to `app` through /ws
@@ -22,3 +25,6 @@ services:
       - ./client:/usr/share/nginx/html:ro   # client edits show up on browser reload, no rebuild
     depends_on:
       - app
+
+volumes:
+  voice-data:

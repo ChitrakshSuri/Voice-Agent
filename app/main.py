@@ -2,9 +2,12 @@
 from contextlib import asynccontextmanager
 from typing import Callable
 
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, HTTPException, Query, WebSocket
+from fastapi.responses import PlainTextResponse
 
 from app.config import Settings, get_settings
+from app.observability import MetricsHub, set_hub
+from app.observability.metrics import STATUSES
 from app.pipeline.vad_model import SileroModel
 from app.providers.llm_base import LLMProvider
 from app.providers.llm_claude import ClaudeConfig, ClaudeLLM
@@ -50,6 +53,9 @@ def create_app(
         else:
             log.warning("tts_disabled", extra={"reason": "SMALLEST_API_KEY is not set"})
 
+    hub = MetricsHub(settings)
+    set_hub(hub)  # providers report connection problems through the process-wide hub
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Load the shared model ONCE per process, before the first user connects.
@@ -59,10 +65,13 @@ def create_app(
         if llm is not None:
             from app.prompts import load_system_prompt
             load_system_prompt(settings.llm_system_prompt_path)  # fail fast if the file is missing
+        await hub.ensure_started()  # opens the SQLite store (a failure only disables persistence)
         yield
+        await hub.close()  # flushes queued turn records
 
     app = FastAPI(title="Voice Agent", lifespan=lifespan)
     app.state.vad_model = vad_model
+    app.state.metrics = hub
 
     @app.get("/health")
     async def health() -> dict:
@@ -71,12 +80,34 @@ def create_app(
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
-        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory)
+        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory, hub=hub)
         await session.start()
         try:
             await session.run()
         finally:
             await session.close()
+
+    def _status(status: str | None) -> str | None:
+        if status in (None, "", "all"):
+            return None
+        if status not in STATUSES:
+            raise HTTPException(status_code=422, detail=f"status must be one of {STATUSES} or 'all'")
+        return status
+
+    if settings.metrics_enabled:
+        @app.get("/metrics", response_class=PlainTextResponse)
+        async def metrics() -> PlainTextResponse:
+            """Prometheus text format. Labels are bounded (stage/status/provider/queue/...): never an id."""
+            return PlainTextResponse(hub.render(), media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    if settings.debug_endpoints_enabled:
+        @app.get("/api/debug/summary")
+        async def debug_summary(status: str | None = Query(default=None)) -> dict:
+            return hub.summary(_status(status))
+
+        @app.get("/api/debug/turns")
+        async def debug_turns(status: str | None = Query(default=None), limit: int = Query(default=20, ge=1, le=200)) -> dict:
+            return {"turns": hub.turns(_status(status), limit)}
 
     @app.get("/")
     async def root() -> dict:

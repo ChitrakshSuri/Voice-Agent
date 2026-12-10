@@ -22,3 +22,9 @@ def _no_real_llm_in_offline_tests(request, monkeypatch):
     if not request.module.__name__.endswith(("test_llm_live", "test_tts_live")):
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("SMALLEST_API_KEY", raising=False)  # TTS is billed per character too
+
+
+@pytest.fixture(autouse=True)
+def _no_metrics_db_in_tests(monkeypatch):
+    """Tests must not write a SQLite file into the repo. The store tests build their own TurnStore."""
+    monkeypatch.setenv("METRICS_DB_PATH", "")

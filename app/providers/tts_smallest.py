@@ -44,6 +44,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 from app.config import Settings
 from app.providers.tts_base import TTSEvent, TTSProvider
+from app.observability import get_hub
 from app.utils.logging import get_logger, session_id_var
 
 log = get_logger("tts.smallest")
@@ -68,6 +69,7 @@ class SmallestConfig:
     keepalive_s: float = 30.0
     open_timeout_s: float = 10.0
     first_audio_timeout_s: float = 6.0  # text sent but no audio this long: give up on this answer
+    retry_after_s: float = 2.5  # no first audio this long: the socket is probably half-dead, resend once on a fresh one
     done_grace_s: float = 3.0  # after end_of_answer: no frame for this long -> treat the answer as finished
     max_reconnects: int = 5
     reconnect_base_s: float = 0.5
@@ -119,6 +121,7 @@ class SmallestTTS(TTSProvider):
         if self._sent == 0:
             self._arm_first_audio_timer()
         self._sent += 1
+        self._texts.append(text)
         self._outbox.append(text)
         self._wake.set()
 
@@ -131,7 +134,10 @@ class SmallestTTS(TTSProvider):
 
     async def cancel(self) -> None:
         in_flight = self._sent > 0 and not self._done
-        self._gen += 1
+        if in_flight:
+            # Only an answer in flight can have stale frames coming. Bumping the generation while the connection is
+            # kept would make the reader ignore EVERY later frame from the warm socket: the next answer would be silent.
+            self._gen += 1
         self._reset_answer()
         self._outbox.clear()
         self._drop_pending_events()  # audio of the cancelled answer not yet consumed must never reach the next one
@@ -171,6 +177,8 @@ class SmallestTTS(TTSProvider):
         self._done = False
         self._failed = False
         self._got_audio = False
+        self._retried = False
+        self._texts: list[str] = []  # everything queued for this answer (to resend after a stalled connection)
         self._cur_req = ""  # server request_id of the request whose audio is arriving
         self._send_times: deque[float] = deque()
         for timer in (getattr(self, "_first_timer", None), getattr(self, "_done_timer", None)):
@@ -218,16 +226,36 @@ class SmallestTTS(TTSProvider):
                     timer.cancel()
             self._emit(TTSEvent("done"))
 
-    def _arm_first_audio_timer(self) -> None:
+    def _arm_first_audio_timer(self, delay: float | None = None) -> None:
         loop = asyncio.get_running_loop()
         gen = self._gen
+        answer = self._answer_no
+        if self._first_timer is not None:
+            self._first_timer.cancel()
 
         def fire() -> None:
-            if gen == self._gen and not self._got_audio and not self._failed and not self._done:
-                self._fail(f"no audio from the TTS service within {self.cfg.first_audio_timeout_s:g}s")
-                self._drop_connection()  # the socket may be wedged: start over with a fresh one
+            if answer != self._answer_no or self._got_audio or self._failed or self._done or self._dead:
+                return
+            get_hub().provider_event("smallest", "timeout")
+            if (not self._retried and self._ws is not None and self._texts
+                    and self.cfg.retry_after_s < self.cfg.first_audio_timeout_s):
+                # a socket that went quiet (seen after idle periods): resend this answer once on a fresh connection
+                self._retried = True
+                log.warning("tts_stalled_retry", extra={"chars": sum(map(len, self._texts)), "chunks": len(self._texts)})
+                self._outbox.clear()
+                self._outbox.extend(self._texts)
+                self._sent = len(self._texts)
+                self._completes = 0
+                self._req_no = 0
+                self._send_times.clear()
+                self._drop_connection()
+                self._arm_first_audio_timer(max(self.cfg.first_audio_timeout_s - self.cfg.retry_after_s, 1.0))
+                return
+            self._fail(f"no audio from the TTS service within {self.cfg.first_audio_timeout_s:g}s")
+            self._drop_connection()  # the socket may be wedged: start over with a fresh one
 
-        self._first_timer = loop.call_later(self.cfg.first_audio_timeout_s, fire)
+        first = delay if delay is not None else min(self.cfg.retry_after_s, self.cfg.first_audio_timeout_s)  # retry point, or the final timeout if retry is off
+        self._first_timer = loop.call_later(first, fire)
 
     def _arm_done_timer(self) -> None:
         """After end_of_answer: if the final `complete` never comes, do not hang the conversation."""
@@ -236,7 +264,7 @@ class SmallestTTS(TTSProvider):
         gen = self._gen
 
         def fire() -> None:
-            if gen == self._gen and self._ended and not self._done and not self._failed:
+            if gen == self._gen and self._ended and not self._done and not self._failed and self._got_audio:
                 log.warning("tts_done_timeout", extra={"sent": self._sent, "completes": self._completes})
                 self._done = True
                 self._emit(TTSEvent("done"))
@@ -305,8 +333,10 @@ class SmallestTTS(TTSProvider):
                         self._fail(f"Smallest AI rejected the API key (HTTP {status})", fatal=True)
                         return
                     log.warning("tts_connect_failed", extra={"http_status": status})
+                    get_hub().provider_event("smallest", "connect_failure")
                 except (OSError, ConnectionClosed, InvalidHandshake, TimeoutError) as e:
                     log.warning("tts_connection_error", extra={"error": type(e).__name__})
+                    get_hub().provider_event("smallest", "timeout" if isinstance(e, TimeoutError) else "connect_failure")
                 finally:
                     if self._ws is not None and not self._deliberate_drop:
                         # the connection died by itself: an answer in flight is lost
@@ -327,6 +357,7 @@ class SmallestTTS(TTSProvider):
                     return
                 delay = min(self.cfg.reconnect_max_s, self.cfg.reconnect_base_s * 2 ** (attempt - 1))
                 log.warning("tts_reconnecting", extra={"attempt": attempt, "delay_s": delay})
+                get_hub().provider_event("smallest", "reconnect")
                 await asyncio.sleep(delay)
         finally:
             self._emit_closed()

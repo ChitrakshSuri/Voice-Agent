@@ -26,7 +26,7 @@ def make(llm, tts, settings_kw=None):
 class Browser:
     """Collects everything the server sends, text and binary, in order."""
     def __init__(self, ws):
-        self.ws, self.msgs, self.audio = ws, [], []
+        self.ws, self.msgs, self.audio, self.gens = ws, [], [], []
 
     def pump(self, until, timeout=8.0):
         end = time.monotonic() + timeout
@@ -34,8 +34,9 @@ class Browser:
             assert time.monotonic() < end, f"timed out; got {self.msgs}"
             msg = self.ws.receive()
             assert msg["type"] != "websocket.close", f"closed early ({msg.get('code')}): {self.msgs}"
-            if msg.get("bytes") is not None:
-                self.audio.append(msg["bytes"])
+            if msg.get("bytes") is not None:  # agent audio = 4-byte little-endian generation id + PCM16
+                self.gens.append(int.from_bytes(msg["bytes"][:4], "little"))
+                self.audio.append(msg["bytes"][4:])
             else:
                 self.msgs.append(json.loads(msg["text"]))
 

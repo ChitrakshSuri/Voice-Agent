@@ -10,3 +10,4 @@ tests/fixtures/*.mp3
 
 # live-test audio (listen to it, do not commit)
 tests/output/
+data/

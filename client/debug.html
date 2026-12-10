@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Agent: latency debug</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .dbg { max-width: 1180px; margin: 0 auto; padding: 18px 20px 40px; }
+    .dbg h1 { margin: 0 0 4px; font-size: 1.4rem; }
+    .dbg .sub { color: var(--muted); margin: 0 0 16px; font-size: .9rem; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card { background: var(--card); border: 3px solid var(--ink); border-radius: 14px; box-shadow: 4px 4px 0 var(--ink); padding: 10px 14px; }
+    .card b { display: block; font-size: 1.6rem; line-height: 1.2; }
+    .card span { color: var(--muted); font-size: .8rem; }
+    .panel { background: var(--card); border: 3px solid var(--ink); border-radius: 14px; box-shadow: 5px 5px 0 var(--ink); margin-bottom: 20px; overflow: hidden; }
+    .panel h2 { margin: 0; padding: 10px 16px; font-size: 1rem; background: var(--yellow); border-bottom: 3px solid var(--ink); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .filters button { font: inherit; font-size: .8rem; font-weight: 700; padding: 3px 12px; margin-left: 4px; cursor: pointer; border: 2px solid var(--ink); border-radius: 999px; background: #fff; }
+    .filters button.on { background: var(--ink); color: #fff; }
+    table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+    th, td { padding: 7px 12px; text-align: right; border-bottom: 1px solid #e4e1ea; white-space: nowrap; }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); background: #faf9fc; }
+    .scroll { overflow-x: auto; }
+    .st { font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 2px solid var(--ink); font-size: .72rem; }
+    .st.completed { background: var(--mint); } .st.interrupted { background: var(--pink); } .st.failed { background: var(--red); color: #fff; } .st.cancelled { background: #d9d6df; }
+    .na { color: #b0aab8; }
+    .note { padding: 10px 16px; color: var(--muted); font-size: .78rem; }
+    .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  </style>
+</head>
+<body>
+<div class="dbg">
+  <h1>Latency debug</h1>
+  <p class="sub">Live numbers from the running backend. Refreshes every 2 s. <a href="./">Home</a> · <a href="/metrics">/metrics</a></p>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="panel">
+    <h2><span>Percentiles <small id="win"></small></span>
+      <span class="filters" id="filters">
+        <button data-s="all" class="on">All</button><button data-s="completed">Completed</button>
+        <button data-s="interrupted">Interrupted</button><button data-s="failed">Failed</button>
+      </span></h2>
+    <div class="scroll"><table id="pct"><thead><tr><th>Metric</th><th></th><th>n</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead><tbody></tbody></table></div>
+    <p class="note">p99 needs at least 100 samples. "End of speech to audio" is browser-confirmed (acknowledged by the player); see the README for the measurement limits.</p>
+  </div>
+
+  <div class="panel">
+    <h2><span>Last 20 turns</span></h2>
+    <div class="scroll"><table id="turns"><thead><tr>
+      <th>Turn</th><th>Session</th><th>Status</th><th>STT ms</th><th>LLM ms</th><th>TTS ms</th><th>Speech to audio ms</th><th>Total ms</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+</div>
+<script>
+const LABEL = {
+  stt_final_ms: ['STT final', 'VAD end of speech to transcript settled'],
+  llm_first_token_ms: ['LLM first token', 'turn end to first Claude token'],
+  tts_first_audio_ms: ['TTS first audio', 'first text sent to first audio byte'],
+  browser_playback_ms: ['Browser playback', 'first audio sent to audible'],
+  end_of_speech_to_first_audio_ms: ['End of speech to audio', 'what the user feels (browser-confirmed)'],
+  total_turn_ms: ['Total turn', 'speech onset to end of playback'],
+  barge_in_to_playback_stopped_ms: ['Barge-in to silence', 'interruption detected to audio stopped'],
+  barge_in_to_cancel_done_ms: ['Barge-in to cancel done', 'interruption detected to backend cancelled'],
+};
+let status = 'all';
+const $ = (id) => document.getElementById(id);
+const fmt = (v) => (v === null || v === undefined ? '<span class="na">–</span>' : Math.round(v));
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function render(summary, turns) {
+  const h = summary.health, t = h.turns;
+  const cards = [
+    ['Active sessions', h.active_sessions], ['Active tasks', h.active_tasks], ['Completed', t.completed],
+    ['Interrupted', t.interrupted], ['Failed', t.failed], ['Cancelled', t.cancelled],
+    ['Queues now (audio/turn/chunks)', `${h.queue_depth.audio}/${h.queue_depth.turn}/${h.queue_depth.chunks}`],
+    ['Max queue seen (audio)', h.queue_depth_max.audio], ['Persistence', h.persistence],
+  ];
+  $('cards').innerHTML = cards.map(([k, v]) => `<div class="card"><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('');
+  $('win').textContent = `(${summary.window.turns} turns, ${summary.window.status})`;
+  $('pct').tBodies[0].innerHTML = Object.entries(summary.percentiles).map(([k, p]) =>
+    `<tr><td>${LABEL[k][0]}</td><td class="na">${LABEL[k][1]}</td><td>${p.n}</td><td>${fmt(p.p50)}</td><td>${fmt(p.p95)}</td><td>${fmt(p.p99)}</td></tr>`).join('');
+  $('turns').tBodies[0].innerHTML = turns.map((r) => {
+    const m = r.metrics;
+    return `<tr><td class="mono">${esc(r.turn_id)}</td><td class="mono">${esc(r.session_id.slice(0, 6))}…</td>` +
+      `<td><span class="st ${esc(r.status)}">${esc(r.status)}</span></td><td>${fmt(m.stt_final_ms)}</td><td>${fmt(m.llm_first_token_ms)}</td>` +
+      `<td>${fmt(m.tts_first_audio_ms)}</td><td>${fmt(m.end_of_speech_to_first_audio_ms)}</td><td>${fmt(m.total_turn_ms)}</td></tr>`;
+  }).join('') || '<tr><td colspan="8" class="na" style="text-align:center;padding:18px">No turns yet. Have a conversation first.</td></tr>';
+}
+
+async function tick() {
+  try {
+    const q = status === 'all' ? '' : `?status=${status}`;
+    const [s, t] = await Promise.all([fetch(`/api/debug/summary${q}`), fetch(`/api/debug/turns${q}${q ? '&' : '?'}limit=20`)]);
+    if (s.ok && t.ok) render(await s.json(), (await t.json()).turns);
+  } catch { /* backend restarting: try again on the next tick */ }
+  setTimeout(tick, 2000); // chained, never overlapping
+}
+$('filters').addEventListener('click', (e) => {
+  if (e.target.dataset.s) {
+    status = e.target.dataset.s;
+    for (const b of $('filters').children) b.classList.toggle('on', b === e.target);
+  }
+});
+tick();
+</script>
+</body>
+</html>

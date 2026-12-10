@@ -43,8 +43,11 @@ class Vad(BaseModel):
 
 
 class ClearAudio(BaseModel):
-    """Server tells the browser to drop queued playback audio (barge-in)."""
+    """Server tells the browser to drop queued playback audio (barge-in).
+    `generation_id`: the response being cancelled. The browser rejects every later chunk of that generation
+    (or older) so a delayed frame can never play."""
     type: Literal["clear_audio"] = "clear_audio"
+    generation_id: int | None = None
 
 
 class AudioFormat(BaseModel):
@@ -55,19 +58,40 @@ class AudioFormat(BaseModel):
     channels: int = 1
 
 
+class AudioReceived(BaseModel):
+    """Browser -> server: the first audio chunk of a generation reached the browser (and was accepted)."""
+    type: Literal["audio_received"] = "audio_received"
+    generation_id: int | None = None
+    rtt_ms: float | None = Field(default=None, ge=0, le=60_000)
+
+
 class PlaybackStarted(BaseModel):
-    """Browser -> server: the player's queue just became non-empty (audio is audible)."""
+    """Browser -> server: the player's queue just became non-empty (audio is audible).
+    `receive_to_start_ms` is measured inside the browser (first chunk received -> audio scheduled)."""
     type: Literal["playback_started"] = "playback_started"
+    generation_id: int | None = None
+    receive_to_start_ms: float | None = Field(default=None, ge=0, le=60_000)
+    audible_in_ms: float | None = Field(default=None, ge=0, le=60_000)  # sound starts this long after this message was sent
+    rtt_ms: float | None = Field(default=None, ge=0, le=60_000)
+    stale_dropped: int | None = Field(default=None, ge=0)  # cumulative count of chunks the browser rejected
 
 
 class PlaybackEnded(BaseModel):
-    """Browser -> server: the player's queue just drained (everything received was played)."""
+    """Browser -> server: the player's queue just stopped. reason: drained (played to the end) or flushed
+    (cleared by clear_audio or a local barge-in). `played_ms` is how much audio of that generation was played."""
     type: Literal["playback_ended"] = "playback_ended"
+    generation_id: int | None = None
+    reason: Literal["drained", "flushed"] | None = None
+    played_ms: float | None = Field(default=None, ge=0, le=3_600_000)
+    rtt_ms: float | None = Field(default=None, ge=0, le=60_000)
+    stale_dropped: int | None = Field(default=None, ge=0)
 
 
 class BargeInHint(BaseModel):
     """Browser -> server: the mic heard the user speaking over the agent's playback (and cut playback locally)."""
     type: Literal["barge_in_hint"] = "barge_in_hint"
+    generation_id: int | None = None
+    played_ms: float | None = Field(default=None, ge=0, le=3_600_000)  # audio of that generation actually played
 
 
 class Features(BaseModel):
@@ -75,6 +99,7 @@ class Features(BaseModel):
     type: Literal["features"] = "features"
     barge_in: bool
     browser_hint: bool = False
+    generation_header: bool = False  # every binary audio frame starts with a 4-byte little-endian generation id
 
 
 class Interrupted(BaseModel):
@@ -84,7 +109,7 @@ class Interrupted(BaseModel):
 
 
 ControlMessage = Annotated[
-    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error, PlaybackStarted, PlaybackEnded,
+    Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error, AudioReceived, PlaybackStarted, PlaybackEnded,
           BargeInHint, Features, Interrupted],
     Field(discriminator="type"),
 ]

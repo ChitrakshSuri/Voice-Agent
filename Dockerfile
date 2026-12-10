@@ -12,7 +12,7 @@ COPY scripts/download_model.py scripts/download_model.py
 RUN python scripts/download_model.py models/silero_vad.onnx
 
 COPY . .
-RUN useradd --create-home appuser && chown -R appuser /srv
+RUN useradd --create-home appuser && mkdir -p /srv/data && chown -R appuser /srv  # /srv/data: SQLite metrics (a named volume)
 USER appuser
 
 EXPOSE 8000

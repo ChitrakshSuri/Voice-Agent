@@ -88,6 +88,18 @@ class Settings(BaseSettings):
     listening_idle_log_s: float = 60  # log (once) when LISTENING has gone this long without speech
     stage_max_restarts: int = 3  # a crashed pipeline loop is restarted this many times, then given up
 
+    # --- Observability (Phase 10) ---
+    metrics_enabled: bool = True  # /metrics and the debug API
+    debug_endpoints_enabled: bool = True  # /api/debug/* (the dashboard); turn this off in production
+    metrics_db_path: str = "data/metrics.db"  # "" = no SQLite persistence
+    metrics_retention_days: float = 30  # older rows are deleted (0 = keep forever)
+    metrics_db_queue_max: int = 1000  # finished turns waiting to be written; beyond this they are dropped and counted
+    metrics_recent_turns: int = 500  # kept in memory for the dashboard and percentiles
+    turn_queue_max: int = 32  # bounded pipeline queues (a full queue drops + counts instead of growing)
+    chunk_queue_max: int = 512
+    watchdog_interval_s: float = 2.0  # stuck-stage detection; 0 = off
+    max_state_age_s: float = 120  # THINKING / SPEAKING / INTERRUPTED longer than this is forced back to LISTENING
+
     # Echo the user's mic audio back (Phase 1 debugging aid). The same player now plays the agent's voice.
     echo_enabled: bool = False
 

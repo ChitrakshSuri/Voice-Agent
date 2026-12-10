@@ -32,6 +32,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 from app.config import Settings
 from app.providers.stt_base import STTEvent, STTProvider
+from app.observability import get_hub
 from app.utils.logging import get_logger
 
 log = get_logger("stt.deepgram")
@@ -219,8 +220,14 @@ class DeepgramSTT(STTProvider):
                         self._emit(STTEvent("error", message=f"Deepgram rejected the API key (HTTP {status})", fatal=True))
                         return
                     log.warning("stt_connect_failed", extra={"http_status": status})
+                    get_hub().provider_event("deepgram", "connect_failure")
                 except (OSError, ConnectionClosed, InvalidHandshake, TimeoutError) as e:
-                    log.warning("stt_connection_error", extra={"error": type(e).__name__})
+                    rcvd = getattr(e, "rcvd", None)
+                    log.warning("stt_connection_error", extra={
+                        "error": type(e).__name__, "detail": str(e)[:200],
+                        "close_code": getattr(rcvd, "code", None), "close_reason": (getattr(rcvd, "reason", "") or "")[:200],
+                        "backlog_ms": round(self._backlog_bytes / 32)})
+                    get_hub().provider_event("deepgram", "timeout" if isinstance(e, TimeoutError) else "connect_failure")
                 finally:
                     self._ready = False
                     self._ws = None
@@ -233,6 +240,7 @@ class DeepgramSTT(STTProvider):
                     return
                 delay = min(self.cfg.reconnect_max_s, self.cfg.reconnect_base_s * 2 ** (attempt - 1))
                 log.warning("stt_reconnecting", extra={"attempt": attempt, "delay_s": delay})
+                get_hub().provider_event("deepgram", "reconnect")
                 await asyncio.sleep(delay)
         finally:
             self._emit(STTEvent("closed"))

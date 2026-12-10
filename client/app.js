@@ -1,4 +1,5 @@
 import { PcmPlayer } from './player.js';
+import { GenerationFilter, parseAudioFrame } from './gen_filter.js';
 
 const PING_INTERVAL_MS = 10_000;
 const BACKOFF_BASE_MS = 500;
@@ -32,6 +33,7 @@ let s = null;
 const newSession = () => ({
   active: true, ws: null, ctx: null, stream: null, node: null, player: null,
   pingTimer: null, reconnectTimer: null, attempt: 0, pingSentAt: null,
+  gens: new GenerationFilter(), genHeader: false, lastRtt: null,
   level: 0, muted: false, hintOk: false, loudMs: 0, playingSince: 0, rafId: 0, framesSent: 0, framesDropped: 0, bytesIn: 0, interim: {},
 });
 
@@ -86,6 +88,19 @@ function meterLoop() {
   stars.forEach((st, i) => st.classList.toggle('lit', i < lit));
   s.level *= 0.85; // fast attack (set on each frame), smooth decay
   s.rafId = requestAnimationFrame(meterLoop);
+}
+// Agent audio = 4-byte little-endian generation id + PCM16. A chunk of a cancelled (or older) generation is
+// rejected: it must never play, whatever order things arrive in.
+function acceptAgentAudio(me, data) {
+  const frame = parseAudioFrame(data);
+  if (!frame) return;
+  const verdict = me.gens.accept(frame.gen);
+  if (verdict === 'stale') return;
+  if (verdict === 'first') send(me, { type: 'audio_received', generation_id: frame.gen, rtt_ms: me.lastRtt ?? undefined });
+  me.player.enqueue(frame.payload, frame.gen);
+}
+function send(me, obj) {
+  if (s === me && me.ws && me.ws.readyState === WebSocket.OPEN) me.ws.send(JSON.stringify(obj));
 }
 function markInterrupted(heard) {
   const lines = ui.transcript.querySelectorAll('.line.assistant');
@@ -182,6 +197,7 @@ function onServerMessage(me, data) {
     me.bytesIn += data.byteLength;
     // Binary = the agent's voice (once the server announced an audio_format) or, in the ECHO_ENABLED
     // debug mode (no TTS), your own mic echoed back: only played if "Hear echo" is ticked.
+    if (me.agentAudio && me.genHeader) { acceptAgentAudio(me, data); return; }
     if (me.agentAudio || ui.echo.checked) me.player.enqueue(data);
     return;
   }
@@ -191,7 +207,8 @@ function onServerMessage(me, data) {
   switch (msg.type) {
     case 'pong':
       if (me.pingSentAt !== null) {
-        ui.rtt.textContent = `${(performance.now() - me.pingSentAt).toFixed(1)} ms`;
+        me.lastRtt = performance.now() - me.pingSentAt;
+        ui.rtt.textContent = `${me.lastRtt.toFixed(1)} ms`;
         me.pingSentAt = null;
       }
       break;
@@ -213,11 +230,13 @@ function onServerMessage(me, data) {
         me.agentAudio = true;
       }
       break;
-    case 'clear_audio':
+    case 'clear_audio': // drop the queue and refuse every later chunk of that generation (or an older one)
+      me.gens.cancel(msg.generation_id);
       me.player.flush();
       break;
     case 'features': // does this session allow interrupting the agent, and may we cut playback locally?
       me.hintOk = msg.barge_in === true && msg.browser_hint === true;
+      me.genHeader = msg.generation_header === true;
       break;
     case 'interrupted': // the answer was cut off: show what the user heard, the rest faded
       markInterrupted(typeof msg.heard === 'string' ? msg.heard : '');
@@ -242,9 +261,16 @@ async function start() {
 
     me.player = new PcmPlayer(me.ctx, { sampleRate: 16000 });
     // Tell the server what is audible: it leaves its SPEAKING state only after the browser has really finished.
-    const report = (type) => { if (s === me && me.ws && me.ws.readyState === WebSocket.OPEN) me.ws.send(JSON.stringify({ type })); };
-    me.player.onPlaybackStart = () => report('playback_started');
-    me.player.onPlaybackEnd = () => report('playback_ended');
+    // Every ack carries the generation id, so the server never confuses a late ack with the current answer.
+    me.player.onPlaybackStart = (gen, t) => send(me, {
+      type: 'playback_started', generation_id: me.genHeader ? gen : undefined, rtt_ms: me.lastRtt ?? undefined,
+      audible_in_ms: Math.round(t.audibleInMs), receive_to_start_ms: Math.round(t.receiveToStartMs),
+      stale_dropped: me.gens.stale,
+    });
+    me.player.onPlaybackEnd = (reason, gen, playedMs) => send(me, {
+      type: 'playback_ended', generation_id: me.genHeader ? gen : undefined, reason, played_ms: playedMs,
+      rtt_ms: me.lastRtt ?? undefined, stale_dropped: me.gens.stale,
+    });
     me.node = new AudioWorkletNode(me.ctx, 'mic-processor', { numberOfOutputs: 1, outputChannelCount: [1] });
     me.node.port.onmessage = (ev) => onMicFrame(me, ev.data);
     const source = me.ctx.createMediaStreamSource(me.stream);
@@ -280,7 +306,7 @@ function checkBargeInHint(me, db) {
   me.loudMs = db > HINT_DB ? me.loudMs + 20 : 0; // one worklet frame = 20 ms
   if (me.loudMs >= HINT_MS) {
     me.loudMs = 0;
-    me.ws.send(JSON.stringify({ type: 'barge_in_hint' })); // BEFORE the flush: it triggers a playback_ended
+    send(me, { type: 'barge_in_hint', generation_id: me.gens.current, played_ms: p.playedMs }); // BEFORE the flush: it triggers a playback_ended
     p.flush(); // instant: the agent goes quiet now, the server follows
   }
 }

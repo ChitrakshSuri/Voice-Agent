@@ -21,7 +21,7 @@ def pcm_of(text: str) -> bytes:
 
 class FakeSmallest:
     def __init__(self, chunks=3, chunk_gap=0.0, first_delay=0.0, complete_delay=0.02, stall=False,
-                 error_on=None, drop_on_request=None, reject_status=None, reject_first=0, send_complete=True):
+                 error_on=None, drop_on_request=None, reject_status=None, reject_first=0, send_complete=True, stall_first_conn_only=False):
         self.chunks, self.chunk_gap, self.first_delay, self.complete_delay = chunks, chunk_gap, first_delay, complete_delay
         self.stall = stall  # accept requests but never answer (no audio, no complete)
         self.error_on = error_on  # text substring that triggers an error frame instead of audio
@@ -29,6 +29,7 @@ class FakeSmallest:
         self.reject_status = reject_status
         self.reject_first = reject_first  # reject only the first N handshakes
         self.send_complete = send_complete
+        self.stall_first_conn_only = stall_first_conn_only  # first connection goes quiet, later ones are fine
         self.attempts = 0
         self.conns: list[list[dict]] = []  # per connection: parsed request messages
         self.pings = 0
@@ -67,7 +68,7 @@ class FakeSmallest:
                 if self.drop_on_request == n and len(self.conns) == 1:  # only the first connection misbehaves
                     await ws.close(code=1011)
                     return
-                if self.stall:
+                if self.stall or (self.stall_first_conn_only and len(self.conns) == 1):
                     continue
                 rid = f"srv-{len(self.conns)}-{n}"
                 if self.error_on and self.error_on in msg["text"]:

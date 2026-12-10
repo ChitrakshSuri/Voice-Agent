@@ -255,9 +255,9 @@ def test_cancel_with_nothing_in_flight_keeps_the_warm_connection():
                 await h.tts.cancel()
                 await h.tts.speak("Next.")
                 await h.tts.end_of_answer()
-                await wait_for(lambda: h.kinds().count("done") == 2)
-                return len(server.conns)
-    assert run(main()) == 1
+                await wait_for(lambda: h.kinds().count("done") == 2, timeout=2)  # real audio, not a timer
+                return len(server.conns), audio_texts(h.events)
+    assert run(main()) == (1, ["Done answer.", "Next."])
 
 
 def test_reconnects_after_the_connection_drops_and_reports_the_lost_answer():
@@ -350,6 +350,19 @@ def test_no_audio_within_the_timeout_fails_the_answer_and_recovers():
                 return err, audio_texts(h.events)
     err, texts = run(main())
     assert "no audio" in err.message and texts == ["Again."]
+
+
+def test_a_stalled_socket_is_replaced_and_the_answer_resent_once():
+    async def main():
+        async with FakeSmallest(chunks=1, stall_first_conn_only=True).running() as server:
+            async with Harness(server, first_audio_timeout_s=3.0, retry_after_s=0.3) as h:
+                await h.tts.speak("Hello there.")
+                await h.tts.end_of_answer()
+                await wait_for(lambda: len(server.conns) == 2, timeout=5)  # fresh socket after the stall
+                await wait_for(lambda: "done" in h.kinds(), timeout=5)
+                return h.kinds(), audio_texts(h.events)
+    kinds, texts = run(main())
+    assert "error" not in kinds and texts == ["Hello there."]
 
 
 def test_missing_complete_does_not_hang_the_answer_forever():
