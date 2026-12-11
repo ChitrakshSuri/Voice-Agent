@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     metrics_recent_turns: int = 500  # kept in memory for the dashboard and percentiles
     turn_queue_max: int = 32  # bounded pipeline queues (a full queue drops + counts instead of growing)
     chunk_queue_max: int = 512
+    assistant_caption_interval_ms: int = 50  # live assistant captions are coalesced to at most one per interval (the final one is never skipped); 0 = every delta
     watchdog_interval_s: float = 2.0  # stuck-stage detection; 0 = off
     max_state_age_s: float = 120  # THINKING / SPEAKING / INTERRUPTED longer than this is forced back to LISTENING
 

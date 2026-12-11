@@ -29,6 +29,14 @@ class Transcript(BaseModel):
     role: Literal["user", "assistant"] = "user"
 
 
+class AssistantTranscript(Transcript):
+    """An assistant caption. Adds which turn / answer the text belongs to (the same ids the audio frames and clear_audio carry),
+    so a client can tell captions of different answers apart. User captions keep their original shape."""
+    role: Literal["user", "assistant"] = "assistant"
+    turn_id: str | None = None
+    generation_id: int | None = None
+
+
 class Error(BaseModel):
     """Something the user should know about (provider down, limit reached)."""
     type: Literal["error"] = "error"
@@ -108,6 +116,7 @@ class Interrupted(BaseModel):
     """Server -> browser: the agent's last answer was cut off; `heard` is the part the user probably heard."""
     type: Literal["interrupted"] = "interrupted"
     heard: str
+    generation_id: int | None = None
 
 
 class SetMode(BaseModel):

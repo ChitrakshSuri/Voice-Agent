@@ -22,6 +22,7 @@ text deltas (for the SSE endpoint and the voice sentence chunker) and `AgentEven
 Cancellation: the consumer's `CancelledError` propagates through `astream` into the running node, which cancels the Anthropic
 stream or the tool call; nothing is yielded afterwards."""
 import asyncio
+import functools
 import hashlib
 import json
 import re
@@ -178,6 +179,24 @@ def make_claude(settings: Settings, mode: ModelMode, max_tokens: int, api_key: s
 
 
 # ---------------------------------------------------------------- the agent
+def _tracked(fn):
+    """Register the task a graph node runs in, so `LangGraphAgent.stream` can cancel it when the consumer goes away.
+
+    Closing LangGraph's `astream` does not reliably cancel a node that is blocked on the model or a tool: the node would keep
+    running (and keep generating tokens) after the visitor pressed Stop or interrupted the voice agent, with its output discarded."""
+    @functools.wraps(fn)
+    async def wrapper(self, state, config):
+        live, task = config["configurable"].get("live"), asyncio.current_task()
+        if live is not None and task is not None:
+            live.add(task)
+        try:
+            return await fn(self, state, config)
+        finally:
+            if live is not None:
+                live.discard(task)
+    return wrapper
+
+
 class LangGraphAgent:
     """Drop-in replacement for `AgentRuntime`: same `stream` / `respond` / `is_busy` / `registry_factory` surface, so the HTTP API,
     the SSE endpoint and the voice `AgentVoiceLLM` use it unchanged."""
@@ -258,6 +277,7 @@ class LangGraphAgent:
                 "tool_calls": [{"name": name, "ok": True, "status": "ok", "ms": round(ms)}],
                 "sources": [s for s in out.get("sources", []) if s.get("ref")]}
 
+    @_tracked
     async def _retrieve(self, state: AgentState, config) -> dict:
         """Optional deterministic pre-retrieval (AGENT_PRERETRIEVE). Off by default: the model asks for what it needs through tools.
         When on, the existing router + hybrid search run once (milliseconds, no model call) and a capped, sanitised block is added."""
@@ -282,6 +302,7 @@ class LangGraphAgent:
                 "sources": intro.get("sources", []) + [{"ref": x["ref"], "title": x.get("title"), "type": x.get("kind", "database"), "verification": x.get("verification", "unverified"),
                                                          "section": x.get("section")} for x in srcs]}
 
+    @_tracked
     async def _call_model(self, state: AgentState, config) -> dict:
         cfg, writer = config["configurable"], get_stream_writer()
         registry: ToolRegistry = cfg["registry"]
@@ -368,6 +389,7 @@ class LangGraphAgent:
         out_of_budget = i > self.max_iterations or calls_made >= self.s.agent_max_tool_calls
         return "tools" if getattr(last, "tool_calls", None) and not out_of_budget else "finalize"
 
+    @_tracked
     async def _tools(self, state: AgentState, config) -> dict:
         """Application-controlled tool execution: validate -> refuse repeats / over-budget -> run with a timeout -> ToolMessage."""
         registry: ToolRegistry = config["configurable"]["registry"]
@@ -423,6 +445,45 @@ class LangGraphAgent:
         return {}
 
     # ---- the streaming core: same contract as AgentRuntime.stream ----
+    async def _pumped(self, init: dict, config: dict, live: set) -> AsyncIterator[tuple]:
+        """Run the graph in a task of our own and hand its (kind, payload) items over a small bounded queue.
+
+        Why: when a consumer is cancelled while it iterates `graph.astream` directly, LangGraph's own cleanup waits for the node that
+        is blocked on the model (or a tool) to finish before control comes back. A Stop or a voice barge-in would then leave the model
+        generating (and billing) until it ended by itself. Here the consumer's cancellation reaches us at once, and the running node
+        tasks (registered by `_tracked`) are cancelled FIRST, so the graph's cleanup has nothing left to wait for."""
+        q: asyncio.Queue = asyncio.Queue(maxsize=64)  # a slow consumer slows the model down instead of piling up output
+
+        async def pump() -> None:
+            try:
+                async for item in self.graph.astream(init, config, stream_mode=["custom", "values"]):
+                    await q.put(("item", item))
+                await q.put(("end", None))
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:  # noqa: BLE001  re-raised in the consumer
+                await q.put(("err", e))
+
+        task = asyncio.create_task(pump(), name="agent-graph")
+        try:
+            while True:
+                kind, val = await q.get()
+                if kind == "item":
+                    yield val
+                elif kind == "err":
+                    raise val
+                else:
+                    return
+        finally:
+            me = asyncio.current_task()
+            running = [t for t in live if t is not me and not t.done()]
+            if running or not task.done():
+                log.info("agent_graph_stopped", extra={"nodes_cancelled": len(running)})
+            for t in running:  # the model stream / tool call stops now, not when it would have finished on its own
+                t.cancel()
+            task.cancel()
+            await asyncio.gather(task, *running, return_exceptions=True)
+
     async def stream(self, messages: list[dict], res: AgentResult, *, mode: ModelMode, channel: str = "text", base_system: str | None = None,
                      ctx: RunContext | None = None, public_only: bool = True, max_tokens: int | None = None) -> AsyncIterator[str]:
         ctx = ctx or RunContext()
@@ -437,11 +498,12 @@ class LangGraphAgent:
         question = next((text_of(m) for m in reversed(msgs) if isinstance(m, HumanMessage)), "")
         init: AgentState = {"question": question, "mode": mode.value, "channel": channel, "session_id": ctx.session_id, "turn_id": ctx.turn_id,
                             "generation_id": ctx.generation_id, "messages": msgs, "fallback": None, "first_token_ms": None}
-        config = {"configurable": {"registry": registry, "public_only": public_only, "base_system": base_system, "max_tokens": tokens, "t0": t0},
+        live: set = set()  # tasks of the graph nodes currently running (see _tracked)
+        config = {"configurable": {"registry": registry, "public_only": public_only, "base_system": base_system, "max_tokens": tokens, "t0": t0, "live": live},
                   "recursion_limit": 4 * (self.max_iterations + 3) + 10}
         final: dict = dict(init)
         async with slot:
-            agen = self.graph.astream(init, config, stream_mode=["custom", "values"])
+            agen = self._pumped(init, config, live)
             try:
                 async for kind, payload in agen:
                     if kind == "custom":
@@ -465,7 +527,7 @@ class LangGraphAgent:
                 ctx.event("agent.cancelled", status="cancelled", duration_ms=res.total_ms, summary="cancelled before completion")
                 raise
             finally:
-                await agen.aclose()  # stops the running node: the model stream or the tool call
+                await agen.aclose()  # runs _pumped's cleanup: cancels the running node and the graph task
                 self._record(res)
 
     def _fill(self, res: AgentResult, st: dict, t0: float) -> None:

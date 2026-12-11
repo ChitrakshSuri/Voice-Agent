@@ -108,6 +108,7 @@ class DeepgramSTT(STTProvider):
     def __init__(self, cfg: DeepgramConfig) -> None:
         self.cfg = cfg
         self._events: asyncio.Queue[STTEvent] = asyncio.Queue()
+        self._overflow = 0
         self._backlog: deque[bytes] = deque()  # audio waiting for a ready connection
         self._backlog_bytes = 0
         self.dropped_bytes = 0
@@ -171,7 +172,14 @@ class DeepgramSTT(STTProvider):
             if ev.kind == "closed":
                 return
 
+    EVENTS_MAX = 500  # waiting for the session to read them; only reached if the consumer stalls
+
     def _emit(self, ev: STTEvent) -> None:
+        if ev.kind == "interim" and self._events.qsize() >= self.EVENTS_MAX:  # interims are superseded anyway; finals / errors are kept
+            self._overflow += 1
+            if self._overflow == 1 or self._overflow % 500 == 0:
+                log.warning("stt_events_overflow", extra={"dropped": self._overflow})
+            return
         self._events.put_nowait(ev)
 
     def _buffer(self, pcm16: bytes) -> None:

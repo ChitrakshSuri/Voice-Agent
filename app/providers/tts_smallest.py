@@ -92,6 +92,7 @@ class SmallestTTS(TTSProvider):
         self.cfg = cfg
         self.sample_rate = cfg.sample_rate
         self._events: asyncio.Queue[TTSEvent] = asyncio.Queue()
+        self._overflow = 0
         self._task: asyncio.Task | None = None
         self._ws: ClientConnection | None = None
         self._wake = asyncio.Event()  # set when the outbox has something to send
@@ -197,7 +198,14 @@ class SmallestTTS(TTSProvider):
         for ev in keep:
             self._events.put_nowait(ev)
 
+    EVENTS_MAX = 1000  # audio frames waiting for the session to forward them; ~minutes of speech, only reached if the consumer stalls
+
     def _emit(self, ev: TTSEvent) -> None:
+        if ev.kind == "audio" and self._events.qsize() >= self.EVENTS_MAX:  # done / error / closed are never dropped
+            self._overflow += 1
+            if self._overflow == 1 or self._overflow % 500 == 0:
+                log.warning("tts_events_overflow", extra={"dropped": self._overflow})
+            return
         self._events.put_nowait(ev)
 
     def _emit_closed(self) -> None:

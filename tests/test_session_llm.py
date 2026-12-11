@@ -54,7 +54,7 @@ def is_final_assistant(m):
 
 def test_turn_streams_growing_assistant_text_with_state_changes_and_updates_history():
     llm = FakeLLM(["Hi ", "there, ", "friend."])
-    client, rec = make(llm)
+    client, rec = make(llm, {"assistant_caption_interval_ms": 0})  # 0 = a caption per delta (the default coalesces them)
     with client.websocket_connect("/ws") as ws:
         speak(ws)
         texts, _ = read_until(ws, lambda t: any(is_final_assistant(m) for m in t) and
@@ -66,6 +66,20 @@ def test_turn_streams_growing_assistant_text_with_state_changes_and_updates_hist
     assert states[0] == "listening" and states.index("thinking") < len(states) - 1 and states[-1] == "listening"
     assert llm.calls[0]["messages"] == [{"role": "user", "content": "hello world"}]
     assert "voice" in llm.calls[0]["system"].lower()  # the real prompt file was loaded
+
+
+def test_live_captions_are_coalesced_but_the_final_caption_is_always_complete_and_carries_ids():
+    deltas = [f"word{i} " for i in range(40)]
+    llm = FakeLLM(deltas)
+    client, rec = make(llm, {"assistant_caption_interval_ms": 10_000})  # only the first delta is sent live; the rest ride on the final
+    with client.websocket_connect("/ws") as ws:
+        speak(ws)
+        texts, _ = read_until(ws, lambda t: any(is_final_assistant(m) for m in t))
+    assistant = [m for m in texts if m.get("type") == "transcript" and m.get("role") == "assistant"]
+    assert [m["final"] for m in assistant] == [False, True]  # 40 deltas -> one live caption + the final one
+    assert assistant[0]["text"] == "word0 " and assistant[-1]["text"] == "".join(deltas)  # nothing lost by coalescing
+    assert assistant[-1]["turn_id"] and isinstance(assistant[-1]["generation_id"], int)
+    assert len({(m["turn_id"], m["generation_id"]) for m in assistant}) == 1  # one answer, one identity
 
 
 def test_second_turn_sends_history_including_the_first_answer():

@@ -36,7 +36,7 @@ from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, 
 from app.pipeline.vad_model import SileroModel, SileroVadStream
 from app.pipeline.vad_state import VadConfig, VadEvent, VadStateMachine
 from app.prompts import load_system_prompt
-from app.protocol import (AudioFormat, AudioReceived, BargeInHint, Error, Features, Interrupted, ModeSet, PlaybackEnded, PlaybackStarted,
+from app.protocol import (AssistantTranscript, AudioFormat, AudioReceived, BargeInHint, Error, Features, Interrupted, ModeSet, PlaybackEnded, PlaybackStarted,
                           Ping, Pong, SeedContext, SetMode, State, Transcript, Vad, parse_control)
 from app.providers.llm_base import LLMProvider, LLMStats
 from app.providers.stt_base import STTEvent, STTProvider
@@ -173,6 +173,7 @@ class Session:
         self._llm_task: asyncio.Task | None = None
         self._llm_calls = 0
         self._inflight_text: str | None = None  # user text whose answer is being generated
+        self._answer_timing: dict | None = None  # the running answer's chunk counter / ids (agent events may flush its chunker)
         self._merge_prefix: str | None = None  # cancelled turn's text, to merge into the next turn
         self._turn_end_ms = 0.0  # when the turn being answered ended (for chunk latency metrics)
 
@@ -539,8 +540,9 @@ class Session:
         log.info("barge_in", extra={"heard_chars": len(heard), "streaming": streaming})
 
     async def _send_interrupted(self, heard: str) -> None:
+        gen = self._resp.generation_id if self._resp is not None else None
         with contextlib.suppress(Exception):
-            await self._send_text(Interrupted(heard=heard).model_dump_json())
+            await self._send_text(Interrupted(heard=heard, generation_id=gen).model_dump_json())
 
     def _maybe_playback_complete(self, why: str) -> None:
         """Leave SPEAKING only when every audio frame was sent AND the browser says its queue drained.
@@ -668,6 +670,13 @@ class Session:
         """Sanitized agent activity (names, durations, outcomes only): logged, and sent to the browser for a future activity view."""
         log.info("agent_event", extra={"type": ev.type, "tool": ev.tool, "status": ev.status, "duration_ms": ev.duration_ms,
                                        "generation_id": ev.generation_id})
+        tm = self._answer_timing
+        if ev.type in ("tool.started", "knowledge.search_started") and tm is not None and ev.generation_id == tm["answer_id"] \
+                and not (self._resp is not None and self._resp.cancelled):
+            # The model has stopped talking to call a tool: whatever it said before ("Let me check.") is complete. Without this the chunker
+            # keeps it (a full stop needs look-ahead) until the NEXT model call produces text, seconds later, and the visitor hears
+            # nothing meanwhile. Flushing lets the TTS speak it while the lookup and the next model call run.
+            self._emit_chunks(self._chunker.finish(), tm)
         if self.settings.agent_events_to_browser and not self._closed and not self._stopping:
             import json
             d = ev.as_dict()
@@ -976,7 +985,9 @@ class Session:
                 await self._send_text(State(state=state).model_dump_json())
 
     async def _send_assistant(self, text: str, final: bool) -> None:
-        await self._send_text(Transcript(role="assistant", text=text, final=final).model_dump_json())
+        r = self._resp
+        await self._send_text(AssistantTranscript(text=text, final=final, turn_id=r.turn_id if r else None,
+                                                  generation_id=r.generation_id if r else None).model_dump_json())
 
     def _cancel_llm_for_new_speech(self) -> None:
         """User spoke again while an answer is still being generated: cancel the stream, drop the
@@ -1054,10 +1065,12 @@ class Session:
         if self._stage is not None:
             self._stage.begin_answer(aid, self._turn_end_ms)
         timing = {"first_delta_ms": None, "count": 0, "answer_id": aid}
+        self._answer_timing = timing
         system = await self._system_for(text)  # retrieval happens BEFORE the request mark: llm_* timings stay LLM-only
         self._sm.mark(aid, "llm_request")
         if self._agent and self._resp is not None:
             self._llm.bind(aid, self._resp.turn_id)  # ids carried by this answer's agent events
+        cap_s, cap_at = self.settings.assistant_caption_interval_ms / 1000, 0.0
         try:
             async for delta in self._llm.stream(system, history, stats):
                 if timing["first_delta_ms"] is None:
@@ -1066,9 +1079,15 @@ class Session:
                     if self._stage is not None:
                         self._stage.note_first_delta(aid)
                 answer += delta
-                await self._send_assistant(answer, final=False)  # the line grows live in the UI
+                # The caption carries the whole text so far, so a slow socket must not make every delta wait: send at most one per
+                # interval (the first at once). The final caption always carries the complete text, so nothing is lost by skipping.
+                tnow = time.monotonic()
+                if tnow - cap_at >= cap_s:
+                    cap_at = tnow
+                    await self._send_assistant(answer, final=False)  # the line grows live in the UI
                 self._emit_chunks(self._chunker.feed(delta), timing)
         except asyncio.CancelledError:
+            self._answer_timing = None
             self._sm.mark(aid, "llm_cancelled", once=True)
             if self._resp is not None and self._resp.generation_id == aid:
                 self._resp.cancelled = True
@@ -1079,7 +1098,7 @@ class Session:
                 with contextlib.suppress(Exception):
                     if answer:
                         await self._send_assistant(answer, final=True)
-                    await self._send_text(Interrupted(heard=heard).model_dump_json())
+                    await self._send_text(Interrupted(heard=heard, generation_id=aid).model_dump_json())
                 raise
             if self._stage is not None:
                 self._stage.cancel("llm_cancelled")
@@ -1097,6 +1116,7 @@ class Session:
         tm_llm = self._sm.get(aid)
         if tm_llm is not None:
             tm_llm.llm_attempts, tm_llm.llm_request_id = stats.attempts, stats.request_id
+        self._answer_timing = None
         self._emit_chunks(self._chunker.finish(), timing)  # flush the tail of the answer
         self._sm.mark(aid, "llm_done", once=True)
         self._put(self._chunk_q, EndOfAnswer(timing["count"], aid), "chunks")

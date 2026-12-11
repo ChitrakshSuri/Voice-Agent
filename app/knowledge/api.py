@@ -203,18 +203,26 @@ def make_router(settings, get_service, get_agent, budget=None) -> APIRouter:
 
     @router.post("/ask/stream")
     async def ask_stream(body: AskBody, request: Request, authorization: str | None = Header(default=None)):
-        """Server-sent events. `event: agent` (sanitized activity), `event: delta` ({text}), then `event: done` (the /ask payload)
-        or `event: error` ({message}). Closing the connection cancels the run."""
+        """Server-sent events. `event: agent` (sanitized activity), `event: delta` ({text, seq}), then `event: done` (the /ask payload
+        plus request_id and the number of deltas) or `event: error` ({message}). Closing the connection cancels the run."""
         agent, mode, channel, po = resolve_ask(body, authorization, request)
-        q: asyncio.Queue = asyncio.Queue()
-        ctx = RunContext(session_id="http-" + uuid.uuid4().hex[:8], emit=lambda ev: q.put_nowait(("agent", ev.as_dict())))
+        q: asyncio.Queue = asyncio.Queue()  # the answer is bounded by max_tokens, so deltas cannot grow it without limit
+        AGENT_EVENTS_MAX = 256
+
+        def offer_activity(ev) -> None:  # activity is informational: when the client is far behind it is skipped, text never is
+            if q.qsize() < AGENT_EVENTS_MAX:
+                q.put_nowait(("agent", ev.as_dict()))
+
+        ctx = RunContext(session_id="http-" + uuid.uuid4().hex[:8], emit=offer_activity)
 
         async def run() -> None:
             res = AgentResult("", "", mode.value)
+            seq = 0
             try:
                 async for d in agent.stream(conversation(body), res, mode=mode, channel=channel, ctx=ctx, public_only=po):
-                    q.put_nowait(("delta", {"text": d}))
-                q.put_nowait(("done", payload(res)))
+                    seq += 1
+                    q.put_nowait(("delta", {"text": d, "seq": seq}))
+                q.put_nowait(("done", {**payload(res), "request_id": ctx.session_id, "deltas": seq}))
             except (AgentBusy, AgentUnavailable):
                 q.put_nowait(("error", {"message": "the assistant is temporarily unavailable"}))
             finally:
