@@ -86,7 +86,7 @@ name = "Voice Agent"
 summary = "A real-time voice assistant."
 technologies = ["Python", "WebSockets"]
 visibility = "public"
-verification = "unverified"
+verification = "verified"
 
 [[projects]]
 slug = "zebra"
@@ -106,6 +106,7 @@ verification = "verified"
 name = "pgvector"
 category = "database"
 visibility = "public"
+verification = "verified"
 
 [[education]]
 institution = "Test University"
@@ -114,6 +115,7 @@ field = "Computer Science"
 start_year = 2018
 end_year = 2022
 visibility = "public"
+verification = "verified"
 """
 
 README = """---
@@ -400,12 +402,16 @@ def test_conflicting_and_outdated_information_is_handled_safely(tmp_path):
                               source_uri="notes/new-status.md", title="Current status", project_slug="agentiq", visibility="public", verification="verified")
         await ingest_document(r, e, data=b"AgentIQ status: maybe abandoned, unclear whether it is running.", filename="rumour.md",
                               source_uri="notes/rumour.md", title="Rumour", project_slug="agentiq", visibility="public", verification="unverified")
-        return await kb.svc.search("What is the AgentIQ status, is it running in production?", top_k=5)
-    rows = with_kb(tmp_path, fn, seed=True)
+        q = "What is the AgentIQ status, is it running in production?"
+        return await kb.svc.search(q, top_k=5), await kb.svc.search(q, top_k=5, public_only=False)
+    rows, owner_rows = with_kb(tmp_path, fn, seed=True)
     titles = [r["title"] for r in rows]
-    assert "Old status" not in titles  # outdated: never returned
-    assert titles.index("Current status") < titles.index("Rumour")  # verified ranks above unverified
-    assert next(r for r in rows if r["title"] == "Rumour")["verification_status"] == "unverified"
+    assert "Old status" not in titles and "Rumour" not in titles  # visitors: outdated and unverified records are never returned
+    assert "Current status" in titles
+    o = [r["title"] for r in owner_rows]
+    assert "Old status" not in o  # outdated: never returned to anyone
+    assert o.index("Current status") < o.index("Rumour")  # the owner still sees unverified, ranked below verified
+    assert next(r for r in owner_rows if r["title"] == "Rumour")["verification_status"] == "unverified"
 
 
 @needs_db

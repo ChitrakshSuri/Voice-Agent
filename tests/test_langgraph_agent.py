@@ -10,7 +10,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
-from app.agent.graph import (AgentState, LangGraphAgent, langchain_tools, make_claude, provider_kind, text_of, to_messages)
+from app.agent.graph import (AgentState, LangGraphAgent, is_introduction, langchain_tools, make_claude, provider_kind, text_of, to_messages)
 from app.agent.runtime import AgentResult, AgentUnavailable, ModelMode, ProviderError, RunContext, ToolRegistry, model_for
 from app.config import Settings
 from app.knowledge.tools import TOOL_SPECS
@@ -36,7 +36,7 @@ class FakeChat(BaseChatModel):
         raise NotImplementedError
 
     async def _astream(self, messages, stop=None, run_manager=None, **kw):
-        self.seen.append({"bound": list(self.bound), "n": len(messages)})
+        self.seen.append({"bound": list(self.bound), "n": len(messages), "system": str(messages[0].content)})
         text, calls = self.script.pop(0)
         for w in [x + " " for x in text.split(" ")] if text else []:
             yield ChatGenerationChunk(message=AIMessageChunk(content=[{"type": "text", "text": w, "index": 0}]))
@@ -206,3 +206,62 @@ def test_two_agents_runs_do_not_share_state():
         return await asyncio.gather(*(one(i) for i in range(12)))
     for i, res, seen in asyncio.run(go()):
         assert res.text == f"answer {i}" and seen == [str(i)] and [s["ref"] for s in res.sources] == [f"skills:{i}"]
+
+
+# ---------------------------------------------------------------- introductions and narration (visitor experience)
+def streamed(rt, q, channel="text"):
+    async def go():
+        res, out = AgentResult("", "", "balanced"), []
+        async for d in rt.stream([{"role": "user", "content": q}], res, mode=ModelMode.BALANCED, channel=channel, ctx=RunContext("s", 1, 1)):
+            out.append(d)
+        return res, "".join(out)
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("q", ["Tell me about Chitraksh.", "Give me an introduction about him.", "What do you know about him?", "who is he", "Introduce him to me",
+                               "How many years of full time experience does he have?", "how many years of experience does he have", "Is he a full-time engineer?",
+                               "tell me about his background", "Give me a short overview", "Tell me about his research paper.", "Has he published anything?"])
+def test_introduction_and_experience_total_questions_are_recognised(q):
+    assert is_introduction(q)
+
+
+@pytest.mark.parametrize("q", ["Tell me about the AgentIQ project", "What did he build with LangGraph?", "How does the voice agent handle interruptions?",
+                               "Which databases has he used?", "hello", "", "x" * 400])
+def test_technical_and_other_questions_are_not_treated_as_introductions(q):
+    assert not is_introduction(q)
+
+
+def test_an_introduction_is_fetched_by_the_app_before_the_model_speaks_and_needs_no_tool_turn():
+    async def intro(**_):
+        return {"found": True, "sections": {"profile": {"full_name": "Test Owner"}}, "sources": [{"type": "database", "ref": "profile:profile", "verification": "verified"}]}
+    fake = FakeChat(script=[("Test Owner is an engineer.", [])], seen=[])
+    rt = agent(fake, {**{n["name"]: ok_tool for n in TOOL_SPECS}, "get_introduction": intro})
+    res, text = streamed(rt, "Tell me about him.")
+    assert text.strip() == "Test Owner is an engineer." and res.iterations == 1 and len(fake.seen) == 1  # one model call: no tool-call turn to narrate
+    assert "INTRODUCTION DATA (the owner's approved records" in fake.seen[0]["system"] and '"full_name": "Test Owner"' in fake.seen[0]["system"]
+    assert [t["name"] for t in res.tool_calls] == ["get_introduction"] and [x["ref"] for x in res.sources] == ["profile:profile"]
+
+
+def test_an_introduction_still_works_when_the_prefetch_fails_the_model_can_call_the_tool_itself():
+    async def broken(**_):
+        raise ValueError("db down")
+    fake = FakeChat(script=[("", [("get_introduction", {})]), ("Sorry, I cannot reach his records right now.", [])], seen=[])
+    rt = agent(fake, {**{n["name"]: ok_tool for n in TOOL_SPECS}, "get_introduction": broken})
+    res, text = streamed(rt, "Tell me about Chitraksh.")
+    assert "INTRODUCTION DATA (the owner's approved records" not in fake.seen[0]["system"] and text.strip().startswith("Sorry")
+
+
+def test_narration_before_a_tool_call_is_dropped_on_the_text_channel_but_kept_for_voice():
+    script = lambda: [("I'll pull up his profile.", [("get_skills", {})]), ("He knows Python.", [])]  # noqa: E731
+    _, text = streamed(agent(FakeChat(script=script(), seen=[])), "What are his skills?", "text")
+    assert text.strip() == "He knows Python." and "pull up" not in text
+    _, spoken = streamed(agent(FakeChat(script=script(), seen=[])), "What are his skills?", "voice")
+    assert "pull up" in spoken and "He knows Python." in spoken  # voice keeps its deliberate lead-in phrase
+
+
+def test_short_and_long_answers_without_a_tool_call_are_never_lost_to_the_narration_hold():
+    short = "Hello there, nice to meet you."
+    long = ("A long and genuinely useful answer that keeps going for a while so that it is clearly longer than any narration could be. " * 3).strip()
+    for answer in (short, long):
+        _, text = streamed(agent(FakeChat(script=[(answer, [])], seen=[])), "hello", "text")
+        assert text.strip() == answer

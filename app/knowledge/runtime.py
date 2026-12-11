@@ -4,7 +4,7 @@ from app.knowledge.embeddings import EmbeddingConfigError, UnavailableEmbedder, 
 from app.utils.logging import get_logger
 
 log = get_logger("knowledge")
-from app.knowledge.repository import Repository
+from app.knowledge.repository import Repository, set_visitor_policy
 from app.knowledge.service import KnowledgeService
 
 
@@ -12,6 +12,7 @@ def build_knowledge(settings: Settings) -> tuple[KnowledgeService, Database] | N
     """None when the feature is off or no DATABASE_URL is set: the voice agent then runs exactly as before."""
     if not (settings.knowledge_enabled and settings.database_url):
         return None
+    set_visitor_policy(settings.visitor_require_verified)
     db = Database(settings.database_url, schema=settings.knowledge_db_schema or None)
     try:
         embedder = make_embedder(settings)

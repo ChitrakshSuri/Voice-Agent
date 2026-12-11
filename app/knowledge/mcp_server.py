@@ -41,6 +41,11 @@ def build_server(tools: KnowledgeTools) -> MCPServer:
         return await run(tools.get_user_profile)
 
     @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    async def get_introduction() -> dict[str, Any]:
+        """One-call overview of the owner: profile, experience with totals, education, skills, featured projects and research."""
+        return await run(tools.get_introduction)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
     async def list_projects(technology: str | None = None) -> dict[str, Any]:
         """List recorded projects, optionally only those using one technology."""
         return await run(tools.list_projects, technology)

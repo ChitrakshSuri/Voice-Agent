@@ -240,8 +240,11 @@ def test_activity_events_carry_ids_durations_and_status_but_no_arguments_prompts
     chat = Scripted(("Let me check.", [ToolCall("t", "search_github", {"query": "PRIVATE-SEARCH-TERM-123"})]), ("He has two voice repos.", []))
     res, ev = events_of(runtime(chat))
     types = [e.type for e in ev]
-    assert types == ["agent.started", "agent.mode_selected", "agent.response_started", "knowledge.search_started", "knowledge.search_completed", "agent.completed"]
-    done = ev[4]
+    if IMPL[0] == "langgraph":  # narration before a tool call is never shown on the text channel, so "response started" fires at the real answer
+        assert types == ["agent.started", "agent.mode_selected", "knowledge.search_started", "knowledge.search_completed", "agent.response_started", "agent.completed"]
+    else:
+        assert types == ["agent.started", "agent.mode_selected", "agent.response_started", "knowledge.search_started", "knowledge.search_completed", "agent.completed"]
+    done = next(e for e in ev if e.type == "knowledge.search_completed")
     assert (done.session_id, done.turn_id, done.generation_id, done.tool, done.status) == ("s1", 3, 7, "search_github", "ok") and done.duration_ms is not None
     blob = json.dumps([e.as_dict() for e in ev])
     assert "PRIVATE-SEARCH-TERM-123" not in blob and not any(k in blob for k in ("input", "prompt", "messages", "sk-ant", "SYSTEM"))

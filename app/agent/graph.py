@@ -24,6 +24,7 @@ stream or the tool call; nothing is yielded afterwards."""
 import asyncio
 import hashlib
 import json
+import re
 import time
 from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, TypedDict
 
@@ -120,6 +121,25 @@ def text_of(msg: BaseMessage) -> str:
     return "".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")  # thinking blocks are never text
 
 
+NARRATION_HOLD_CHARS = 160
+
+
+INTRO_RE = re.compile(
+    r"\b(tell me about (him|chitraksh|his (background|experience|career|work)|this (person|candidate)|yourself)|"
+    r"(give|write) me an? (short |quick |brief )?(intro|introduction|overview|summary|bio)|introduce (him|chitraksh|yourself)|"
+    r"who (is|'s) (he|chitraksh|this (person|candidate))|what (do|can) you (know|tell me) about (him|chitraksh)|(know|learn|hear) (more )?about (him|chitraksh)|"
+    r"(his|chitraksh'?s?) (background|bio|biography|profile|career)|"
+    r"years? of (full[- ]?time |total |work |professional |industry )?experience|how long (has he|have you) (been working|worked)|how (much|many)\b.{0,40}\bexperience|full[- ]?time|"
+    r"tell me about (his|chitraksh'?s?) (research|publications?|papers?)|(his|chitraksh'?s?) (research|publications?|papers?)|research (paper|work|publication)s?|"
+    r"(has|did|have) (he|chitraksh|you) (published|publish)|publications?)\b",
+    re.I)
+
+
+def is_introduction(question: str) -> bool:
+    """Introductions and experience-total questions: answered from one deterministic fetch of the owner's approved records (no tool-call turn)."""
+    return bool(question) and len(question) <= 300 and bool(INTRO_RE.search(question))
+
+
 def _without_thinking(messages: list[BaseMessage]) -> list[BaseMessage]:
     """After a fallback to another model, earlier thinking blocks (bound to the first model) must not be replayed."""
     out = []
@@ -213,12 +233,38 @@ class LangGraphAgent:
         return {"effective_mode": mode.value, "model": model_for(mode, self.s), "iterations": 0, "sources": [], "tool_calls": [], "seen_calls": [],
                 "input_tokens": 0, "output_tokens": 0, "status": "running", "error": None, "text": "", "truncated": False, "context": ""}
 
+    async def _prefetch_introduction(self, state: AgentState, cfg) -> dict:
+        """Run get_introduction through the same guardrails as a model-requested tool call and hand the result to the model as context."""
+        registry: ToolRegistry = cfg["registry"]
+        name = "get_introduction"
+        if name not in registry.specs_by_name():
+            return {}
+        self._emit("tool.started", tool=name, summary="looking this up")
+        t0 = time.monotonic()
+        try:
+            registry.validate(name, {})
+            async with asyncio.timeout(self.s.agent_tool_timeout_s):
+                out = await langchain_tools(registry)[name].ainvoke({})
+        except Exception as e:  # noqa: BLE001  the model can still call the tool itself
+            log.warning("agent_intro_prefetch_failed", extra={"error": type(e).__name__})
+            self._emit("tool.failed", tool=name, status="error", summary="lookup error")
+            return {}
+        ms = (time.monotonic() - t0) * 1000
+        self._emit("tool.completed", tool=name, duration_ms=ms, status="ok", summary="lookup finished")
+        body = json.dumps(out, default=str)[:MAX_TOOL_RESULT_CHARS]
+        key = hashlib.sha1(json.dumps([name, {}], sort_keys=True, default=str).encode()).hexdigest()  # same key the tool node uses: a repeat call is refused
+        return {"seen_calls": [key],
+                "context": "INTRODUCTION DATA (the owner's approved records; write the answer from this and nothing else; do not call tools for the introduction):\n" + body,
+                "tool_calls": [{"name": name, "ok": True, "status": "ok", "ms": round(ms)}],
+                "sources": [s for s in out.get("sources", []) if s.get("ref")]}
+
     async def _retrieve(self, state: AgentState, config) -> dict:
         """Optional deterministic pre-retrieval (AGENT_PRERETRIEVE). Off by default: the model asks for what it needs through tools.
         When on, the existing router + hybrid search run once (milliseconds, no model call) and a capped, sanitised block is added."""
         cfg = config["configurable"]
+        intro = await self._prefetch_introduction(state, cfg) if is_introduction(state["question"]) else {}
         if self.retriever is None or self.s.agent_preretrieve == "off" or (self.s.agent_preretrieve == "voice" and state["channel"] != "voice"):
-            return {}
+            return intro
         self._emit("knowledge.search_started", summary="preparing context")
         t0 = time.monotonic()
         try:
@@ -230,9 +276,11 @@ class LangGraphAgent:
             return {}
         self._emit("knowledge.search_completed", duration_ms=(time.monotonic() - t0) * 1000, status="ok", summary="context ready")
         srcs = [x.as_dict() if hasattr(x, "as_dict") else x for x in getattr(kc, "sources", [])]
-        return {"context": "" if kc is None or kc.empty else kc.render(self.s.knowledge_owner_name),
-                "sources": [{"ref": x["ref"], "title": x.get("title"), "type": x.get("kind", "database"), "verification": x.get("verification", "unverified"),
-                             "section": x.get("section")} for x in srcs]}
+        ctx_text = "" if kc is None or kc.empty else kc.render(self.s.knowledge_owner_name)
+        return {"context": "\n\n".join(x for x in (intro.get("context", ""), ctx_text) if x),
+                "tool_calls": intro.get("tool_calls", []), "seen_calls": intro.get("seen_calls", []),
+                "sources": intro.get("sources", []) + [{"ref": x["ref"], "title": x.get("title"), "type": x.get("kind", "database"), "verification": x.get("verification", "unverified"),
+                                                         "section": x.get("section")} for x in srcs]}
 
     async def _call_model(self, state: AgentState, config) -> dict:
         cfg, writer = config["configurable"], get_stream_writer()
@@ -249,23 +297,51 @@ class LangGraphAgent:
             if not last:
                 llm = llm.bind_tools(list(langchain_tools(registry).values()))
             streamed, first, agg = False, state.get("first_token_ms"), None
+            hold = state["channel"] == "text" and not last  # a tool-capable text turn may start with a short narration ("I'll check...") before its tool call
+            held, released = "", False
+            prev_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+            prev_text = text_of(prev_ai).strip() if prev_ai is not None else ""
+            # earlier tool-calling turn's text must not run into this turn's answer; on the text channel short narration was dropped, so nothing precedes it
+            lead = "\n\n" if prev_text and not (state["channel"] == "text" and len(prev_text) <= NARRATION_HOLD_CHARS) else ""
             try:
                 async with asyncio.timeout(self.s.agent_first_token_timeout_s) as deadline:
                     async for chunk in llm.astream([system, *messages]):
                         agg = chunk if agg is None else agg + chunk
                         delta = text_of(chunk)
+                        if hold and not released and getattr(chunk, "tool_call_chunks", None):
+                            held, released = "", True  # a tool call follows: what was held was narration, drop it
+                        if delta and hold and not released:
+                            held += delta
+                            if len(held) > NARRATION_HOLD_CHARS:  # too long to be narration: it is the answer
+                                delta, held, released = held, "", True
+                            else:
+                                delta = ""
                         if delta:
                             if first is None:
                                 first = (time.monotonic() - t0) * 1000
                                 self._emit("agent.response_started", summary="first words generated")
                             streamed = True
-                            writer({"delta": delta})
+                            writer({"delta": lead + delta})
+                            lead = ""
                         if (delta or getattr(chunk, "tool_call_chunks", None)) and deadline.when() is not None:
                             deadline.reschedule(None)
+                if held:  # the turn ended without a tool call: the held text is the answer
+                    if first is None:
+                        first = (time.monotonic() - t0) * 1000
+                        self._emit("agent.response_started", summary="first words generated")
+                    streamed = True
+                    writer({"delta": lead + held})
                 break
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001  provider errors are reduced to a safe kind below
+                if held:  # text already received is shown, never silently discarded: the visitor must not get a second, different answer after a fallback
+                    if first is None:
+                        first = (time.monotonic() - t0) * 1000
+                        self._emit("agent.response_started", summary="first words generated")
+                    streamed = True
+                    writer({"delta": lead + held})
+                    held = ""
                 kind = provider_kind(e)
                 log.warning("agent_model_error", extra={"model": model_name, "error": type(e).__name__, "kind": kind})
                 if eff is not ModelMode.QUICK and self.s.agent_fallback_enabled and not streamed:

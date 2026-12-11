@@ -105,6 +105,7 @@ class Settings(BaseSettings):
     database_url: str = ""  # postgresql://user:pass@host:5432/db (needs the pgvector extension)
     knowledge_db_schema: str = ""  # optional PostgreSQL schema for the knowledge tables (tests use a throwaway one)
     knowledge_owner_name: str = "Chitraksh"  # who the portfolio assistant talks about
+    visitor_require_verified: bool = True  # visitors only ever see records that are public AND verified (the owner approved them); False restores "public, not outdated"
     knowledge_admin_token: SecretStr = SecretStr("")  # required for /api/knowledge/ingest and private reads; empty = disabled
     knowledge_data_dir: str = "knowledge/data"  # *.toml seed files + documents ingested by `python -m app.knowledge.cli seed`
     knowledge_private_dir: str = "knowledge/private"  # *.toml here are seeded too and are git-ignored (contact details)

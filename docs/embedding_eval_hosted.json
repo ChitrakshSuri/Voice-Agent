@@ -4,21 +4,21 @@
  "route": "Cloudflare Workers AI",
  "dimension": 1024,
  "query_latency_ms": {
-  "avg": 146.4,
-  "median": 106.5,
-  "p95": 296.4,
-  "max": 450.1
+  "avg": 132.4,
+  "median": 105.7,
+  "p95": 230.0,
+  "max": 230.2
  },
  "service": {
   "requests": 20,
   "retries": 0,
   "failures": 0,
   "texts": 20,
-  "elapsed_s": 2.93,
-  "texts_per_second": 6.8,
-  "request_ms_avg": 144.4,
-  "request_ms_p95": 294.3,
-  "request_ms_max": 448.1
+  "elapsed_s": 2.65,
+  "texts_per_second": 7.6,
+  "request_ms_avg": 130.9,
+  "request_ms_p95": 228.7,
+  "request_ms_max": 228.8
  },
  "dense": {
   "hit@1": "9/18",

@@ -6,7 +6,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from app.knowledge.repository import Repository
+from app.knowledge.repository import Repository, merged_months
 from app.knowledge.safety import sanitize
 from app.knowledge.service import KnowledgeService
 
@@ -55,6 +55,15 @@ def _slug(s: Any) -> str:
     return s.strip()
 
 
+def _duration(months: int) -> str:
+    y, m = divmod(max(0, months), 12)
+    return " and ".join(x for x in (f"{y} year{'s' if y != 1 else ''}" if y else "", f"{m} month{'s' if m != 1 else ''}" if m else "") if x) or "0 months"
+
+
+INTRO_SKILLS_PER_CATEGORY = 8
+INTRO_FEATURED = 4
+
+
 class KnowledgeTools:
     def __init__(self, service: KnowledgeService, *, public_only: bool = True) -> None:
         self.svc, self.repo, self.public_only = service, service.repo, public_only
@@ -67,6 +76,54 @@ class KnowledgeTools:
         if p.get("contact"):  # only present when the owner approved it (contact_public) or for private reads
             data["contact"] = p["contact"]
         return _jsonable({"found": True, "profile": data, "sources": [_src("profile", "profile", p)]})
+
+    async def get_introduction(self) -> dict:
+        """Everything needed to introduce the owner, in ONE call: profile, experience (with computed totals), education, skills, featured projects and
+        research. Each section says whether it is available; an unavailable one is simply absent from the owner's approved records. Same visibility
+        rules as every other tool (public_only is fixed at construction)."""
+        po = self.public_only
+        profile, exp, edu = await self.repo.profile(po), await self.repo.experience(po), await self.repo.education(po)
+        skills, projects, research = await self.repo.skills(po), await self.repo.projects(po), await self.repo.documents_by_kind("research", po)
+        sections: dict[str, Any] = {}
+        sources: list[dict] = []
+        if profile:
+            data = {k: profile.get(k) for k in ("full_name", "headline", "summary", "location", "links") if profile.get(k)}
+            sections["profile"] = data
+            sources.append(_src("profile", "profile", profile))
+        if exp:
+            today = date.today()
+            ft = [(r["start_date"], r["end_date"]) for r in exp if r["employment_type"] == "full_time"]
+            sections["experience"] = {
+                "total_months_all_roles": await self.repo.experience_months(po), "total_duration_all_roles": _duration(await self.repo.experience_months(po)),
+                "full_time_months": merged_months(ft, today), "full_time_duration": _duration(merged_months(ft, today)),
+                "note": "Full-time totals count only roles recorded as full-time (internships are excluded). Overlaps are counted once.",
+                "roles": [{"company": r["company"], "title": r["title"], "employment_type": None if r["employment_type"] == "unspecified" else r["employment_type"],
+                           "start_date": r["start_date"], "end_date": r["end_date"], "current": r["end_date"] is None,
+                           "description": sanitize(r["description"] or "")[0][:600], "technologies": r["technologies"]} for r in exp]}
+            sources += [_src("experience", r["company"], r) for r in exp]
+        if edu:
+            sections["education"] = [{"institution": r["institution"], "degree": r["degree"], "field": r["field"], "start_year": r["start_year"], "end_year": r["end_year"]} for r in edu]
+            sources += [_src("education", r["institution"], r) for r in edu]
+        if skills:
+            by: dict[str, list[str]] = {}
+            for r in skills:
+                by.setdefault(r["category"] or "other", []).append(r["name"])
+            sections["skills"] = {"total": len(skills), "by_category": {c: n[:INTRO_SKILLS_PER_CATEGORY] for c, n in by.items()},
+                                  "note": "A sample per category; use get_skills for the full list."}
+            sources.append({"type": "database", "ref": "skills:overview", "verification": "verified", "updated_at": None})
+        if projects:
+            featured = [r for r in projects if "featured" in (r.get("tags") or [])]
+            chosen = (featured or projects)[:INTRO_FEATURED]
+            sections["projects"] = {"total": len(projects), "featured": bool(featured), "note": "Use list_projects for all of them and get_project_details for one.",
+                                    "highlights": [{"slug": r["slug"], "name": r["name"], "summary": r["summary"], "technologies": r["technologies"], "repo_url": r["repo_url"],
+                                                    "demo_url": r["demo_url"]} for r in chosen]}
+            sources += [_src("projects", r["slug"], r) for r in chosen]
+        if research:
+            sections["research"] = [{"title": d["first_heading"] or d["title"], "text": sanitize(d["first_text"] or "")[0][:900], "source": d["source_uri"]} for d in research]
+            sources += [{"type": "document", "ref": d["source_uri"], "title": d["title"], "verification": d["verification_status"]} for d in research]
+        names = ("profile", "experience", "education", "skills", "projects", "research")
+        return _jsonable({"found": bool(sections), "sections": sections, "available": [n for n in names if n in sections], "not_available": [n for n in names if n not in sections],
+                          "sources": sources})
 
     async def list_projects(self, technology: str | None = None) -> dict:
         tech = _query(technology) if technology is not None else None
@@ -107,10 +164,17 @@ class KnowledgeTools:
                           "sources": [_src("experience", r["company"], r) for r in rows]})
 
     async def get_skills(self, category: str | None = None) -> dict:
-        rows = await self.repo.skills(self.public_only, category=_query(category) if category is not None else None)
-        return _jsonable({"count": len(rows), "skills": [{"name": r["name"], "category": r["category"], "years": r["years"],
-                                                          "verification": r["verification_status"]} for r in rows],
-                          "sources": [_src("skills", r["name"], r) for r in rows]})
+        rows = await self.repo.skills(self.public_only)
+        if category is not None:  # a category first ("cloud and devops"); otherwise any skill or category containing the text ("kubernetes")
+            c = _query(category).lower()
+            exact = [r for r in rows if c == (r["category"] or "").lower()]
+            rows = exact or [r for r in rows if c in r["name"].lower() or c in (r["category"] or "").lower()]
+        by: dict[str, list[str]] = {}
+        for r in rows:  # compact on purpose: the full list must fit inside the tool-result cap (a truncated list silently loses skills)
+            by.setdefault(r["category"] or "other", []).append(r["name"] if r["years"] is None else f"{r['name']} ({r['years']} years)")
+        return _jsonable({"count": len(rows), "skills_by_category": by,
+                          "sources": [{"type": "database", "ref": f"skills:{category.strip().lower() if category else 'all'}", "updated_at": None,
+                                       "verification": "verified" if rows and all(r["verification_status"] == "verified" for r in rows) else "unverified"}] if rows else []})
 
     async def search_knowledge(self, query: str, limit: int | None = None) -> dict:
         q, k = _query(query), _limit(limit)
@@ -145,10 +209,11 @@ class KnowledgeTools:
 
 TOOL_SPECS: list[dict] = [
     {"name": "get_user_profile", "description": "The owner's public profile: name, headline, summary, location, links.", "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "get_introduction", "description": "One-call overview for introduction questions (who is he, tell me about him, what do you know): profile, experience with computed totals (including full-time years), education, skills, featured projects and research. Sections not recorded are listed as not_available.", "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "list_projects", "description": "List the owner's recorded projects, optionally only those using one technology.", "input_schema": {"type": "object", "properties": {"technology": {"type": "string", "maxLength": MAX_QUERY}}, "additionalProperties": False}},
     {"name": "get_project_details", "description": "Details of one project by name or slug, with its description, technologies, GitHub link and documentation excerpts.", "input_schema": {"type": "object", "properties": {"name": {"type": "string", "maxLength": 80}}, "required": ["name"], "additionalProperties": False}},
     {"name": "get_experience_timeline", "description": "Work experience in reverse chronological order with total months of experience.", "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}},
-    {"name": "get_skills", "description": "Recorded skills, optionally filtered by category.", "input_schema": {"type": "object", "properties": {"category": {"type": "string", "maxLength": MAX_QUERY}}, "additionalProperties": False}},
+    {"name": "get_skills", "description": "Recorded skills, optionally filtered by a category or by text in a skill name (for example \"kubernetes\").", "input_schema": {"type": "object", "properties": {"category": {"type": "string", "maxLength": MAX_QUERY}}, "additionalProperties": False}},
     {"name": "search_knowledge", "description": "Hybrid (keyword + semantic) search over the owner's documents for technical explanations.", "input_schema": {"type": "object", "properties": {"query": {"type": "string", "maxLength": MAX_QUERY}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": ["query"], "additionalProperties": False}},
     {"name": "search_github", "description": "Search the owner's public GitHub repositories and their READMEs.", "input_schema": {"type": "object", "properties": {"query": {"type": "string", "maxLength": MAX_QUERY}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": ["query"], "additionalProperties": False}},
 ]

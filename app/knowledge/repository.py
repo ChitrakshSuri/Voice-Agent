@@ -14,10 +14,21 @@ STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "on", "for", "with", "i
 SOURCE_COLS = "source, visibility, verification_status, updated_at"
 
 
+_REQUIRE_VERIFIED = True  # fail closed: the default is the strict visitor policy; build_knowledge applies the setting
+
+
+def set_visitor_policy(require_verified: bool) -> None:
+    global _REQUIRE_VERIFIED
+    _REQUIRE_VERIFIED = bool(require_verified)
+
+
 def _vis(public_only: bool, alias: str = "") -> str:
+    """The ONE visibility rule every read goes through. Visitors (public_only) see public AND verified records; the owner (admin token) sees all but outdated."""
     p = f"{alias}." if alias else ""
-    base = f"{p}verification_status <> 'outdated'"
-    return f"{base} AND {p}visibility = 'public'" if public_only else base
+    if not public_only:
+        return f"{p}verification_status <> 'outdated'"
+    status = f"{p}verification_status = 'verified'" if _REQUIRE_VERIFIED else f"{p}verification_status <> 'outdated'"
+    return f"{status} AND {p}visibility = 'public'"
 
 
 def _rows(rs) -> list[dict[str, Any]]:
@@ -106,6 +117,14 @@ class Repository:
 
     async def experience(self, public_only: bool = True) -> list[dict]:
         return await self._fetch(f"SELECT * FROM experience WHERE {_vis(public_only)} ORDER BY start_date DESC")
+
+    async def documents_by_kind(self, kind: str, public_only: bool = True, limit: int = 5) -> list[dict]:
+        """Documents of one kind with their first chunk (for the introduction: e.g. research)."""
+        return await self._fetch(
+            f"""SELECT d.id, d.title, d.source_uri, d.verification_status, d.updated_at,
+                       (SELECT c.content FROM knowledge_chunks c WHERE c.document_id = d.id ORDER BY c.ordinal LIMIT 1) AS first_text,
+                       (SELECT coalesce(c.heading, '') FROM knowledge_chunks c WHERE c.document_id = d.id ORDER BY c.ordinal LIMIT 1) AS first_heading
+                FROM knowledge_documents d WHERE d.kind = $1 AND {_vis(public_only, 'd')} ORDER BY d.id LIMIT {int(limit)}""", kind)
 
     async def experience_months(self, public_only: bool = True, today: date | None = None) -> int:
         rows = await self.experience(public_only)
