@@ -1,4 +1,54 @@
-# Voice Agent
+# AUDÉ — a voice and text AI assistant that represents Chitraksh Suri
+
+AUDÉ answers questions about Chitraksh's work, projects and skills, by **voice** or by **text**, using only
+information he has approved for public use. It is a real-time pipeline built from scratch: no Vapi, Pipecat or LiveKit.
+
+| Home | Text chat |
+|---|---|
+| ![Home](docs/screenshots/home.png) | ![Text chat](docs/screenshots/chat.png) |
+
+| Voice call | Voice on mobile |
+|---|---|
+| ![Voice call](docs/screenshots/voice.png) | <img src="docs/screenshots/voice-mobile.png" width="260" alt="Voice on mobile"> |
+
+## What it does
+
+- **Voice**: mic → Silero VAD → Deepgram streaming STT → Claude → sentence chunker → Smallest AI streaming TTS. Barge-in: speaking over it stops the audio at once.
+- **Text**: streaming answers over SSE with sources, markdown, and a Stop button that cancels the model.
+- **Three modes**: Quick (Haiku), Balanced (Sonnet), Deep Think (Opus), run by a LangGraph agent with a `search_knowledge` tool.
+- **Personal knowledge engine**: hybrid retrieval (pgvector cosine + Postgres full-text, fused with RRF). Only chunks that are both **public and verified** are ever retrievable.
+- **Guard rails**: per-IP daily voice quota, session length cap, global spend budget, origin allow-list, admin and debug endpoints closed at the public edge.
+- **Embeddable**: a floating widget (`/widget.js`) loads the compact `/embed` page in an iframe.
+
+## Architecture
+
+```
+Browser (client/: plain HTML, CSS, ES modules)
+   ├─ /chat  ── POST /api/knowledge/ask/stream (SSE) ─┐
+   └─ /voice ── WebSocket /ws ── Session ─────────────┤
+                 VAD → Deepgram → chunker → Smallest AI TTS
+                                                      ▼
+                          LangGraph agent (Claude) ⇄ search_knowledge
+                                                      ▼
+                          Postgres + pgvector (knowledge_chunks)
+```
+
+Streaming internals, event protocol and measurements: [docs/STREAMING.md](docs/STREAMING.md).
+Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+## Quick start
+
+```bash
+cp .env.example .env          # add DEEPGRAM_API_KEY, ANTHROPIC_API_KEY, SMALLEST_API_KEY, ...
+docker compose up --build     # web: http://localhost:3000   api: http://localhost:8001
+docker compose run --rm app pytest -q
+```
+
+Routes: `/` home, `/chat` text, `/voice` call, `/embed` widget page, `/health`.
+
+---
+
+# Build notes by phase
 
 A real-time voice agent built from scratch (no Vapi / Pipecat / LiveKit Agents).
 Target pipeline: mic -> VAD -> streaming STT -> LLM -> sentence chunker -> streaming TTS -> speaker.
