@@ -1,0 +1,7 @@
+# Production frontend image: static client + hardened nginx config baked in (no volume mounts).
+FROM nginx:1.27-alpine
+COPY frontend/nginx.prod.conf /etc/nginx/conf.d/default.conf
+COPY frontend/proxy_api.conf /etc/nginx/proxy_api.conf
+COPY client/ /usr/share/nginx/html/
+RUN rm -f /usr/share/nginx/html/debug.html
+EXPOSE 8080

@@ -108,7 +108,7 @@ def test_introduction_with_nothing_approved_says_so_and_invents_nothing(tmp_path
         await con.close() if False else None
         return await KnowledgeTools(kb.svc, public_only=True).get_introduction()
     r = with_kb(tmp_path, fn)
-    assert r["found"] is False and r["sections"] == {} and r["available"] == [] and set(r["not_available"]) == {"profile", "experience", "education", "skills", "projects", "research"}
+    assert r["found"] is False and r["sections"] == {} and r["available"] == [] and set(r["not_available"]) == {"profile", "experience", "education", "skills", "projects", "certifications", "research"}
     assert r["sources"] == []
 
 

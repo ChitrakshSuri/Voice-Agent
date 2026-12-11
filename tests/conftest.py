@@ -37,6 +37,13 @@ def _no_knowledge_database_unless_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_visitor_limits_in_tests(monkeypatch):
+    """Quotas, the cost budget and the per-client session cap are tested explicitly (they pass their own settings); every other test runs unthrottled."""
+    monkeypatch.setenv("BUDGET_ENABLED", "false")
+    monkeypatch.setenv("WS_MAX_SESSIONS_PER_IP", "0")
+
+
+@pytest.fixture(autouse=True)
 def _hash_embeddings_in_tests(monkeypatch):
     """Offline tests use the deterministic hash embedder (the real local model is tested explicitly)."""
     monkeypatch.setenv("EMBEDDING_PROVIDER", "hash")

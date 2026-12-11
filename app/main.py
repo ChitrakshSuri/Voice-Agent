@@ -10,7 +10,10 @@ from app.config import Settings, get_settings
 from app.observability import MetricsHub, set_hub
 from app.observability.metrics import STATUSES
 from app.knowledge.api import make_router as make_knowledge_router
+from app.knowledge.ratelimit import client_ip
 from app.knowledge.runtime import build_knowledge
+from app.budget import ConcurrencyCap, UsageBudget
+from app.protocol import Error as WsError
 from app.pipeline.vad_model import SileroModel
 from app.providers.llm_base import LLMProvider
 from app.providers.llm_claude import ClaudeConfig, ClaudeLLM
@@ -22,6 +25,28 @@ from app.session import Session
 from app.utils.logging import get_logger, setup_logging
 
 log = get_logger("main")
+
+WS_ORIGIN_CODE = 4403  # the browser's page origin is not allowed
+WS_LIMIT_CODE = 4429  # per-client session cap, daily quota or the global budget; the client must not auto-reconnect
+
+
+def origin_allowed(origin: str | None, host: str | None, allowed: str) -> bool:
+    """Browsers always send Origin on a WebSocket handshake; other clients (curl, tests, server-to-server) do not, and are not a browser-origin
+    risk. A browser page may connect when its Origin's host is this server's own host (the page was served here) or is listed in ALLOWED_ORIGINS."""
+    if not origin:
+        return True
+    from urllib.parse import urlsplit
+    try:
+        o = urlsplit(origin)
+    except ValueError:
+        return False
+    if not o.hostname:
+        return False
+    own = (host or "").split(":")[0].lower()
+    if own and o.hostname.lower() == own:
+        return True
+    ok = {a.strip().rstrip("/").lower() for a in allowed.split(",") if a.strip()}
+    return f"{o.scheme}://{o.netloc}".lower() in ok
 
 
 def create_app(
@@ -62,6 +87,7 @@ def create_app(
 
     knowledge = build_knowledge(settings)  # None unless DATABASE_URL is set: the agent then works exactly as before
     hub = MetricsHub(settings)
+    budget, ws_cap = UsageBudget(settings), ConcurrencyCap()
     set_hub(hub)  # providers report connection problems through the process-wide hub
 
     agent = agent_runtime  # the shared agent: powers /api/knowledge/ask AND (voice_agent_mode) the voice assistant
@@ -119,22 +145,48 @@ def create_app(
     app.state.metrics = hub
     app.state.knowledge = knowledge[0] if knowledge else None
     app.state.agent = agent
-    app.include_router(make_knowledge_router(settings, lambda: app.state.knowledge, lambda: app.state.agent))
+    app.state.budget = budget
+    app.include_router(make_knowledge_router(settings, lambda: app.state.knowledge, lambda: app.state.agent, budget=budget))
 
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
 
+    async def _refuse(ws: WebSocket, code: int, error_code: str, message: str, reason: str) -> None:
+        """Accept, say why, close with a code the browser will not retry on. (Closing before accept would only show up as an HTTP 403.)"""
+        hub.ws_disconnects.inc(reason=reason)
+        await ws.accept()
+        try:
+            await ws.send_text(WsError(code=error_code, message=message).model_dump_json())
+            await ws.close(code=code, reason=error_code)
+        except Exception:  # noqa: BLE001  the peer already left
+            pass
+
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
-        await ws.accept()
-        session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory, hub=hub,
-                          knowledge=app.state.knowledge, agent_runtime=app.state.agent if settings.agent_voice_enabled else None)
-        await session.start()
+        ip = client_ip(ws, settings.trust_proxy_headers)
+        if not origin_allowed(ws.headers.get("origin"), ws.headers.get("host"), settings.allowed_origins):
+            log.warning("ws_origin_refused", extra={"origin": (ws.headers.get("origin") or "")[:100]})
+            return await _refuse(ws, WS_ORIGIN_CODE, "origin_not_allowed", "This page is not allowed to use the voice assistant.", "origin")
+        if not ws_cap.acquire(ip, settings.ws_max_sessions_per_ip):
+            return await _refuse(ws, WS_LIMIT_CODE, "too_many_sessions", "You already have a call open. Close it before starting another.", "session_cap")
         try:
-            await session.run()
+            decision = budget.charge(ip, "voice")
+            if not decision.allowed:
+                return await _refuse(ws, WS_LIMIT_CODE, decision.reason, decision.message, "quota")
+            await ws.accept()
+            gate = lambda mode: budget.charge(ip, mode)  # noqa: E731  every agent answer counts against the client's quota and the global budget
+            session = Session(ws, settings, vad_model=app.state.vad_model, stt_factory=stt_factory, llm=llm, tts_factory=tts_factory, hub=hub,
+                              knowledge=app.state.knowledge, agent_runtime=app.state.agent if settings.agent_voice_enabled else None,
+                              turn_gate=gate if settings.budget_enabled else None,
+                              max_session_s=settings.visitor_max_session_s or settings.max_session_s)
+            await session.start()
+            try:
+                await session.run()
+            finally:
+                await session.close()
         finally:
-            await session.close()
+            ws_cap.release(ip)
 
     def _status(status: str | None) -> str | None:
         if status in (None, "", "all"):

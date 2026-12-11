@@ -6,6 +6,8 @@ const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 10_000;
 // Server close codes that mean "stop": reconnecting would defeat the idle/session/audio limits.
 const TERMINAL_CLOSE = {
+  4403: 'This site is not allowed to start calls here.',
+  4429: 'Too many calls right now. Please try again later.',
   4408: 'Disconnected: no audio received (idle).',
   4409: 'Session time limit reached. Press Start talking to begin a new session.',
   4410: 'Audio limit for this session reached. Press Start talking to begin a new session.',

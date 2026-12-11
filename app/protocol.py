@@ -100,6 +100,8 @@ class Features(BaseModel):
     barge_in: bool
     browser_hint: bool = False
     generation_header: bool = False  # every binary audio frame starts with a 4-byte little-endian generation id
+    max_session_s: float | None = None  # how long this call may last (the UI shows the time left); None = no limit announced
+    mode: Literal["quick", "balanced", "deep"] | None = None  # the thinking mode answers use right now
 
 
 class Interrupted(BaseModel):
@@ -108,9 +110,33 @@ class Interrupted(BaseModel):
     heard: str
 
 
+class SetMode(BaseModel):
+    """Browser -> server: choose the thinking mode for the next answers of this session (the server may refuse it: quota)."""
+    type: Literal["set_mode"] = "set_mode"
+    mode: Literal["quick", "balanced", "deep"]
+
+
+class HistoryTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1500)
+
+
+class SeedContext(BaseModel):
+    """Browser -> server: the text conversation so far, so a call continues it (one shared context). Accepted once, before the first turn."""
+    type: Literal["seed_context"] = "seed_context"
+    history: list[HistoryTurn] = Field(max_length=12)
+
+
+class ModeSet(BaseModel):
+    """Server -> browser: the mode now in effect (the answer to set_mode, also when it was refused: `mode` is then the unchanged one)."""
+    type: Literal["mode_set"] = "mode_set"
+    mode: Literal["quick", "balanced", "deep"]
+    accepted: bool = True
+
+
 ControlMessage = Annotated[
     Union[Ping, Pong, State, Transcript, Vad, ClearAudio, AudioFormat, Error, AudioReceived, PlaybackStarted, PlaybackEnded,
-          BargeInHint, Features, Interrupted],
+          BargeInHint, Features, Interrupted, SetMode, SeedContext, ModeSet],
     Field(discriminator="type"),
 ]
 _adapter: TypeAdapter = TypeAdapter(ControlMessage)

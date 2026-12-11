@@ -144,6 +144,21 @@ class Settings(BaseSettings):
     knowledge_top_k: int = 5
     rate_limit_per_minute: int = 60  # anonymous API calls per client per minute (/ask and /search have their own, lower limits)
     rate_limit_ask_per_minute: int = 10
+    # --- public deployment: origins, per-IP quotas and cost budgets (all enforced on the server; the browser UI only displays them) ---
+    allowed_origins: str = ""  # comma-separated extra browser origins for /ws (the page's own host is always allowed). Empty + no Origin header (non-browser client) is allowed
+    ws_max_sessions_per_ip: int = 2  # simultaneous voice sessions per client; 0 = unlimited
+    visitor_max_session_s: float = 0  # voice call length for anonymous visitors (e.g. 180); 0 = max_session_s
+    budget_enabled: bool = True  # per-IP daily quotas and the global daily cost budget below (the admin token is exempt)
+    quota_ask_quick_per_day: int = 80  # answers per client per UTC day, per thinking mode (Deep is deliberately stricter)
+    quota_ask_balanced_per_day: int = 40
+    quota_ask_deep_per_day: int = 8
+    quota_voice_sessions_per_day: int = 8
+    budget_global_daily_usd: float = 5.0  # estimated spend per UTC day across ALL visitors; when reached, new answers and calls are refused until 00:00 UTC. 0 = unlimited
+    budget_cost_quick_usd: float = 0.004  # ESTIMATED cost charged per answer (the real bill comes from the provider: also set a spend limit there)
+    budget_cost_balanced_usd: float = 0.03
+    budget_cost_deep_usd: float = 0.12
+    budget_cost_voice_session_usd: float = 0.20  # charged when a voice call starts (STT + TTS + a few quick answers)
+    owner_linkedin_url: str = "https://www.linkedin.com/in/chitrakshsuri"  # stale spellings of the owner's LinkedIn in retrieved text are rewritten to this
     trust_proxy_headers: bool = False  # True only behind a proxy you control: the client is then X-Forwarded-For's first hop
     knowledge_retrieval_timeout_s: float = 1.5  # voice: give up on retrieval after this long and answer without it
     embedding_provider: Literal["hash", "onnx", "openai", "huggingface", "cloudflare"] = "onnx"  # onnx = local bge-small (default); hash = offline test baseline; openai = any /embeddings API

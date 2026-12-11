@@ -17,8 +17,9 @@ log = get_logger("agent.voice")
 class AgentVoiceLLM(LLMProvider):
     """One per session (it carries the session id and the current generation for events)."""
 
-    def __init__(self, runtime: AgentRuntime, *, session_id: str, mode: ModelMode, emit=None, fallback_text: str = "") -> None:
+    def __init__(self, runtime: AgentRuntime, *, session_id: str, mode: ModelMode, emit=None, fallback_text: str = "", turn_gate=None) -> None:
         self.runtime, self.session_id, self.mode, self.emit = runtime, session_id, mode, emit
+        self.turn_gate = turn_gate  # (mode_value) -> Decision-like: a per-client quota / global budget check made before every answer
         self.fallback_text = fallback_text
         self._turn_id: int | None = None
         self._generation_id: int | None = None
@@ -29,6 +30,12 @@ class AgentVoiceLLM(LLMProvider):
         self._generation_id, self._turn_id = generation_id, turn_id
 
     async def stream(self, system: str, messages: list[dict], stats: LLMStats) -> AsyncIterator[str]:
+        if self.turn_gate is not None:
+            decision = self.turn_gate(self.mode.value)
+            if not decision.allowed:  # said aloud, never silence; nothing is sent to the model
+                stats.error, stats.fallback = "quota", True
+                yield decision.message or "I have reached my usage limit for now."
+                return
         ctx = RunContext(self.session_id, self._turn_id, self._generation_id, self.emit)
         res = AgentResult("", "", self.mode.value)
         self.last = res

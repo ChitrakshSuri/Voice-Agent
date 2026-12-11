@@ -17,11 +17,31 @@ INJECTION = re.compile(
 )
 REDACTED = "[line removed: it read like an instruction, not content]"
 
+# Retrieved README text is synced from GitHub and can carry stale or placeholder contact details. The owner's LinkedIn has been written several ways;
+# any of them is rewritten to the one canonical URL, and placeholder addresses (example.com) are removed, in every visitor-facing text.
+_OWNER_LINKEDIN = re.compile(r"https?://(?:www\.)?linkedin\.com/in/chitraksh-?suri/?", re.I)
+_PLACEHOLDER_EMAIL = re.compile(r"[\w.+-]+@(?:[\w-]+\.)*example\.(?:com|org|net)\b", re.I)
+_canonical_linkedin = ""
+
+
+def set_canonical_linkedin(url: str) -> None:
+    global _canonical_linkedin
+    _canonical_linkedin = (url or "").rstrip("/")
+
+
+def normalize_contact(text: str) -> str:
+    if not text:
+        return text
+    if _canonical_linkedin:
+        text = _OWNER_LINKEDIN.sub(_canonical_linkedin, text)
+    return _PLACEHOLDER_EMAIL.sub("[email removed]", text)
+
 
 def sanitize(text: str) -> tuple[str, int]:
     """Returns (safe_text, number_of_lines_removed)."""
     if not text:
         return text, 0
+    text = normalize_contact(text)
     out, removed = [], 0
     for line in text.splitlines():
         if INJECTION.search(line):

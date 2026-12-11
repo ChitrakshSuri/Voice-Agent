@@ -123,7 +123,8 @@ def test_features_message_tells_the_browser_what_is_allowed():
             b = Browser(ws)
             b.pump(lambda: any(m["type"] == "features" for m in b.msgs))
         (f,) = [m for m in b.msgs if m["type"] == "features"]
-        assert f == {"type": "features", "barge_in": enabled, "browser_hint": enabled and hint, "generation_header": True}
+        assert {k: f[k] for k in ("type", "barge_in", "browser_hint", "generation_header")} == {"type": "features", "barge_in": enabled, "browser_hint": enabled and hint, "generation_header": True}
+        assert set(f) - {"type", "barge_in", "browser_hint", "generation_header"} <= {"max_session_s", "mode"}  # later additions are additive and optional
 
 
 def test_the_agent_can_be_interrupted_more_than_once_in_a_session():

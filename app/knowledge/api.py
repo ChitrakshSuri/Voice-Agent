@@ -31,11 +31,32 @@ class SearchBody(BaseModel):
 MODES = ("quick", "balanced", "deep")
 
 
+class Turn(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=1500)
+
+
+def conversation(body: "AskBody") -> list[dict]:
+    """The earlier turns plus the new question, cleaned so the list starts with a user turn and alternates (the model API requires it)."""
+    turns: list[dict] = []
+    for t in body.history:
+        if not turns and t.role != "user":
+            continue
+        if turns and turns[-1]["role"] == t.role:
+            turns[-1]["content"] += "\n" + t.content
+        else:
+            turns.append({"role": t.role, "content": t.content})
+    if turns and turns[-1]["role"] == "user":
+        turns.pop()  # the new question is the user turn
+    return turns + [{"role": "user", "content": body.question}]
+
+
 class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     mode: str = Field(default="text", pattern="^(text|voice|quick|balanced|deep)$")  # text|voice = answer style; a thinking mode here is accepted too
     thinking_mode: str | None = Field(default=None, pattern="^(quick|balanced|deep)$")  # default: AGENT_DEFAULT_MODE (balanced)
     include_private: bool = False
+    history: list["Turn"] = Field(default_factory=list, max_length=12)  # earlier turns of THIS conversation (text and voice share one context)
 
 
 class IngestBody(BaseModel):
@@ -50,7 +71,7 @@ class IngestBody(BaseModel):
     project_slug: str | None = None
 
 
-def make_router(settings, get_service, get_agent) -> APIRouter:
+def make_router(settings, get_service, get_agent, budget=None) -> APIRouter:
     token = settings.knowledge_admin_token.get_secret_value()
     limiter = RateLimiter()
 
@@ -139,7 +160,7 @@ def make_router(settings, get_service, get_agent) -> APIRouter:
              "source": {"title": r["title"], "kind": r["kind"], "ref": r["source_uri"], "section": r["heading"],
                         "verification": r["verification_status"], "project": r["project_slug"]}} for r in rows]}
 
-    def resolve_ask(body: AskBody, authorization: str | None):
+    def resolve_ask(body: AskBody, authorization: str | None, request: Request):
         """Validate everything BEFORE any model call. The caller chooses a mode, never a model name."""
         agent = get_agent()
         if agent is None:
@@ -153,6 +174,10 @@ def make_router(settings, get_service, get_agent) -> APIRouter:
         channel = "voice" if body.mode == "voice" else "text"
         if agent.is_busy(mode):
             raise HTTPException(429, f"the {mode.value} mode is busy, try again shortly", headers={"Retry-After": "5"})
+        if budget is not None and not is_admin(authorization):  # per-client daily quota + global daily budget (server-side; the UI only displays it)
+            d = budget.charge(client_ip(request, settings.trust_proxy_headers), mode.value)
+            if not d.allowed:
+                raise HTTPException(429, d.message, headers={"Retry-After": str(d.retry_after_s), "X-Limit-Reason": d.reason})
         return agent, mode, channel, po
 
     def payload(res: AgentResult) -> dict:
@@ -162,14 +187,14 @@ def make_router(settings, get_service, get_agent) -> APIRouter:
                 "retrieval_ms": float(sum(t["ms"] for t in res.tool_calls)), "grounded": bool(srcs), "execution": res.execution()}
 
     @router.post("/ask")
-    async def ask(body: AskBody, authorization: str | None = Header(default=None)):
+    async def ask(body: AskBody, request: Request, authorization: str | None = Header(default=None)):
         """Answer with the agent runtime: the model looks things up through the read-only knowledge tools, then answers.
         Request: {question, thinking_mode?: quick|balanced|deep (default balanced), mode?: text|voice, include_private?}.
         Response keeps answer/mode/intents/sources/retrieval_ms/grounded and adds thinking_mode, model, execution."""
-        agent, mode, channel, po = resolve_ask(body, authorization)
+        agent, mode, channel, po = resolve_ask(body, authorization, request)
         ctx = RunContext(session_id="http-" + uuid.uuid4().hex[:8])
         try:
-            res = await agent.respond(body.question, mode=mode, channel=channel, ctx=ctx, public_only=po)
+            res = await agent.respond(body.question, mode=mode, channel=channel, history=conversation(body)[:-1], ctx=ctx, public_only=po)
         except AgentBusy:
             raise HTTPException(429, "busy, try again shortly", headers={"Retry-After": "5"})
         except AgentUnavailable:
@@ -177,17 +202,17 @@ def make_router(settings, get_service, get_agent) -> APIRouter:
         return payload(res)
 
     @router.post("/ask/stream")
-    async def ask_stream(body: AskBody, authorization: str | None = Header(default=None)):
+    async def ask_stream(body: AskBody, request: Request, authorization: str | None = Header(default=None)):
         """Server-sent events. `event: agent` (sanitized activity), `event: delta` ({text}), then `event: done` (the /ask payload)
         or `event: error` ({message}). Closing the connection cancels the run."""
-        agent, mode, channel, po = resolve_ask(body, authorization)
+        agent, mode, channel, po = resolve_ask(body, authorization, request)
         q: asyncio.Queue = asyncio.Queue()
         ctx = RunContext(session_id="http-" + uuid.uuid4().hex[:8], emit=lambda ev: q.put_nowait(("agent", ev.as_dict())))
 
         async def run() -> None:
             res = AgentResult("", "", mode.value)
             try:
-                async for d in agent.stream([{"role": "user", "content": body.question}], res, mode=mode, channel=channel, ctx=ctx, public_only=po):
+                async for d in agent.stream(conversation(body), res, mode=mode, channel=channel, ctx=ctx, public_only=po):
                     q.put_nowait(("delta", {"text": d}))
                 q.put_nowait(("done", payload(res)))
             except (AgentBusy, AgentUnavailable):

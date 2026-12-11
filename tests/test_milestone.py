@@ -366,7 +366,7 @@ def test_unchanged_documents_are_not_re_embedded_but_a_model_change_re_embeds_th
 
 
 # ---------------------------------------------------------------- MCP tools
-TOOLS = {"get_introduction", "get_user_profile", "list_projects", "get_project_details", "get_experience_timeline", "get_skills", "search_knowledge", "search_github"}
+TOOLS = {"get_introduction", "get_certifications", "get_user_profile", "list_projects", "get_project_details", "get_experience_timeline", "get_skills", "search_knowledge", "search_github"}
 
 
 @needs_db

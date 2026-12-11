@@ -5,6 +5,7 @@ from app.utils.logging import get_logger
 
 log = get_logger("knowledge")
 from app.knowledge.repository import Repository, set_visitor_policy
+from app.knowledge.safety import set_canonical_linkedin
 from app.knowledge.service import KnowledgeService
 
 
@@ -13,6 +14,7 @@ def build_knowledge(settings: Settings) -> tuple[KnowledgeService, Database] | N
     if not (settings.knowledge_enabled and settings.database_url):
         return None
     set_visitor_policy(settings.visitor_require_verified)
+    set_canonical_linkedin(settings.owner_linkedin_url)
     db = Database(settings.database_url, schema=settings.knowledge_db_schema or None)
     try:
         embedder = make_embedder(settings)

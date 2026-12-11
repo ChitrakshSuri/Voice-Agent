@@ -40,6 +40,9 @@ def or_tsquery(text: str) -> str:
     return " | ".join(dict.fromkeys(words))
 
 
+PROJECT_ORDER = "CASE category WHEN 'featured' THEN 0 WHEN 'other' THEN 1 ELSE 2 END"  # featured first, archive last
+
+
 def merged_months(intervals: list[tuple[date, date | None]], today: date) -> int:
     """Whole months covered by the union of the intervals (overlapping jobs are not double counted)."""
     def _end(e: date | None) -> date:
@@ -88,12 +91,15 @@ class Repository:
     # ---- structured reads ----
     async def profile(self, public_only: bool = True) -> dict | None:
         """contact (phone, email) is returned only to private reads, or when the owner approved it (contact_public)."""
-        cols = "id, slug, full_name, headline, summary, location, links, source, visibility, verification_status, created_at, updated_at, contact_public"
+        cols = ("id, slug, full_name, headline, summary, location, links, source, visibility, verification_status, created_at, updated_at, contact_public, "
+                "photo_url, availability, roles_sought, interests, resume_url")
         rows = await self._fetch(
             f"SELECT {cols}, CASE WHEN {'false' if public_only else 'true'} OR contact_public THEN contact ELSE '{{}}'::jsonb END AS contact "
             f"FROM profile WHERE {_vis(public_only)} ORDER BY id LIMIT 1")
         if rows and isinstance(rows[0]["contact"], str):
             rows[0]["contact"] = json.loads(rows[0]["contact"])
+        if rows and isinstance(rows[0]["interests"], str):  # jsonb arrives as text (no codec registered)
+            rows[0]["interests"] = json.loads(rows[0]["interests"])
         if rows and not rows[0]["contact"]:
             del rows[0]["contact"]  # nothing to show (or not approved): the key does not exist at all
         return rows[0] if rows else None
@@ -106,7 +112,7 @@ class Repository:
         if text:
             args.append(f"%{text.lower()}%")
             where.append(f"(lower(name) LIKE ${len(args)} OR lower(slug) LIKE ${len(args)})")
-        return await self._fetch(f"SELECT * FROM projects WHERE {' AND '.join(where)} ORDER BY started_on DESC NULLS LAST, name", *args)
+        return await self._fetch(f"SELECT * FROM projects WHERE {' AND '.join(where)} ORDER BY {PROJECT_ORDER}, started_on DESC NULLS LAST, name", *args)
 
     async def project(self, slug: str, public_only: bool = True) -> dict | None:
         rows = await self._fetch(f"SELECT * FROM projects WHERE slug = $1 AND {_vis(public_only)}", slug)
@@ -141,7 +147,7 @@ class Repository:
         return await self._fetch(f"SELECT * FROM education WHERE {_vis(public_only)} ORDER BY end_year DESC NULLS FIRST")
 
     async def certifications(self, public_only: bool = True) -> list[dict]:
-        return await self._fetch(f"SELECT * FROM certifications WHERE {_vis(public_only)} ORDER BY issued_on DESC NULLS LAST")
+        return await self._fetch(f"SELECT * FROM certifications WHERE {_vis(public_only)} ORDER BY (kind = 'certificate') DESC, issued_on DESC NULLS LAST")
 
     async def technologies(self, public_only: bool = True, include_tags: bool = False) -> list[str]:
         """Every technology name the owner has recorded anywhere (skills, projects, experience), de-duplicated."""

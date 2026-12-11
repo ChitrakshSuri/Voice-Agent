@@ -1,0 +1,1255 @@
+{
+ "profile": [
+  {
+   "id": 1,
+   "slug": "main",
+   "full_name": "Chitraksh Suri",
+   "headline": "AI Engineer | Generative AI | Agentic AI | Backend Engineering | LLMs | RAG | Python | FastAPI | LangGraph | MCP",
+   "summary": "",
+   "location": "",
+   "links": "{\"github\": \"https://github.com/ChitrakshSuri\", \"linkedin\": \"https://linkedin.com/in/chitrakshsuri\", \"portfolio\": \"https://www.chitrakshsuri.in\"}",
+   "source": "resume: Chitraksh Suri Resume.pdf",
+   "visibility": "public",
+   "verification_status": "verified",
+   "created_at": "2026-12-10 15:00:22.525758+00:00",
+   "updated_at": "2026-12-10 20:20:31.440190+00:00",
+   "contact": "{\"email\": \"chitrakshsuri2005@gmail.com\", \"phone\": \"+91 6230020604\"}",
+   "contact_public": false,
+   "photo_url": null,
+   "availability": null,
+   "roles_sought": [],
+   "interests": "[]",
+   "resume_url": null
+  }
+ ],
+ "education": [
+  {
+   "id": 1,
+   "institution": "ABES Engineering College, Ghaziabad",
+   "degree": "B.Tech",
+   "field": "Computer Science",
+   "start_year": 2022,
+   "end_year": 2026,
+   "description": null,
+   "source": "resume: Chitraksh Suri Resume.pdf",
+   "visibility": "public",
+   "verification_status": "verified",
+   "created_at": "2026-12-10 15:32:13.885801+00:00",
+   "updated_at": "2026-12-10 20:20:31.440190+00:00"
+  }
+ ],
+ "projects": [
+  {
+   "id": 1,
+   "slug": "voice-agent",
+   "summary": "A production-style real-time voice assistant built from scratch in Python without Vapi, Pipecat or LiveKit.",
+   "description": "Streams microphone audio over WebSockets through Silero voice activity detection, Deepgram Nova-3 speech recognition, a Claude language model, a sentence chunker and Smallest AI text to speech. It supports barge-in interruption, generation IDs so stale audio never plays, browser playback acknowledgements, per-turn latency metrics with Prometheus, and a debug dashboard.",
+   "repo_url": null,
+   "demo_url": null,
+   "technologies": [
+    "Python",
+    "FastAPI",
+    "asyncio",
+    "WebSockets",
+    "Silero VAD",
+    "Deepgram",
+    "Claude",
+    "Smallest AI",
+    "Docker",
+    "Prometheus",
+    "SQLite",
+    "PostgreSQL",
+    "pgvector"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 3,
+   "slug": "agentiq",
+   "summary": "Enterprise Gen AI agent platform for natural-language querying of production databases, built at Prismberry Technologies.",
+   "description": "Work project at Prismberry Technologies (FastAPI, PostgreSQL, Redis, Milvus). Uses hybrid BM25, vector and FK-graph schema retrieval, and a LangGraph agent runtime with Quick, Context and Deep query modes, MCP tool calling, reranked RAG, LiteLLM, SSE streaming and working, long-term and episodic memory.",
+   "repo_url": null,
+   "demo_url": null,
+   "technologies": [
+    "FastAPI",
+    "PostgreSQL",
+    "Redis",
+    "Milvus",
+    "LangGraph",
+    "MCP",
+    "LiteLLM",
+    "SSE",
+    "Keycloak",
+    "Pluggy",
+    "OAuth",
+    "Helm",
+    "AWS EKS"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 4,
+   "slug": "gpt-anatomy",
+   "summary": "A 10.8M-parameter GPT-style language model built from scratch in PyTorch, with a 3D visualizer of attention and feed-forward values.",
+   "description": "Transformer from Scratch with 3D Visualizer. Dated October 2026 on the resume. Live demo at https://gpt-anatomy.onrender.com, code at https://github.com/ChitrakshSuri/My-GPT.",
+   "repo_url": "https://github.com/ChitrakshSuri/My-GPT",
+   "demo_url": "https://gpt-anatomy.onrender.com",
+   "technologies": [
+    "PyTorch",
+    "FastAPI",
+    "SSE",
+    "Three.js",
+    "Docker",
+    "pytest",
+    "Render"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 5,
+   "slug": "meetmind",
+   "summary": "AI meeting assistant with agentic Jira integration: a LangGraph agent joins Meet or Zoom, transcribes, and drafts Jira tickets for human review.",
+   "description": "Dated June 2026 on the resume. Live demo at https://meetmind-green.vercel.app, code at https://github.com/ChitrakshSuri/meetmind.",
+   "repo_url": "https://github.com/ChitrakshSuri/meetmind",
+   "demo_url": "https://meetmind-green.vercel.app",
+   "technologies": [
+    "LangGraph",
+    "FastAPI",
+    "React",
+    "PostgreSQL",
+    "GPT-4o",
+    "MeetingBaaS",
+    "Docker",
+    "Jira",
+    "Render",
+    "Vercel"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 7,
+   "slug": "portfolio",
+   "summary": "Personal portfolio of Chitraksh Suri, an AI engineer who builds agents, RAG systems and voice AI. A playful, pastel one-pager: giant type, a pixel-art avatar, outlined stickers and a cursor-reactive hero.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/portfolio",
+   "demo_url": "https://www.chitrakshsuri.in",
+   "technologies": [
+    "TypeScript"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 8,
+   "slug": "ai-avatar-agent-with-livekit-tavus-working",
+   "summary": "Conversational AI agent with a Tavus virtual avatar, powered by LiveKit Agents. Real-time speech, video, and OpenAI integration for interactive, human-like experiences.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/AI-Avatar-Agent-with-LiveKit-Tavus-Working",
+   "demo_url": null,
+   "technologies": [
+    "Jupyter Notebook"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 9,
+   "slug": "autopresence",
+   "summary": "Automates Keka web clock-in / clock-out, Monday to Friday, IST. Runs headless on a small always-on server, with no manual attention day to day.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/AutoPresence",
+   "demo_url": null,
+   "technologies": [
+    "TypeScript"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 10,
+   "slug": "agentic-blog-writer",
+   "summary": "Agentic Blog Writer is a LangGraph-powered blog generation system that researches topics, plans article structure, writes sections in parallel, and generates supporting images using LLMs.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/agentic-blog-writer",
+   "demo_url": null,
+   "technologies": [
+    "Jupyter Notebook"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 11,
+   "slug": "final-year-project-mental-health",
+   "summary": "An AI-powered mental health platform using voice conversations for supportive therapy sessions.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/final-year-project-mental-health",
+   "demo_url": "https://final-year-project-mental-health.vercel.app",
+   "technologies": [
+    "TypeScript"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 12,
+   "slug": "production-ai-support-agent",
+   "summary": "A minimal Retrieval-Augmented Generation (RAG) demo that ingests PDFs, stores text chunks in Qdrant, and answers questions using an LLM with Inngest orchestration and a Streamlit UI. \u2705",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/production-ai-support-agent",
+   "demo_url": "https://ai-support-agent.streamlit.app/",
+   "technologies": [
+    "Python"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 13,
+   "slug": "ai-medical-chatbot-with-vision-voice",
+   "summary": "AI Medical Assistant with Vision & Voice | Multimodal chatbot using LLaMA-4 Scout, Whisper STT, and ElevenLabs TTS",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/ai-medical-chatbot-with-vision-voice",
+   "demo_url": "https://huggingface.co/spaces/chitrakshsuri/ai-medical-chatbot-with-voice-and-vision",
+   "technologies": [
+    "Python"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 14,
+   "slug": "my-portfolio-2025",
+   "summary": null,
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/my-portfolio-2025",
+   "demo_url": "https://chitraksh-suri-portfolio.vercel.app",
+   "technologies": [
+    "JavaScript"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 15,
+   "slug": "rag-with-multiple-data-source-using-langchain",
+   "summary": "A LangChain-powered multi-tool RAG agent that combines Wikipedia, Arxiv, and custom document search using FAISS & OpenAI GPT. Built for intelligent, source-aware answers.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/RAG-With-Multiple-Data-Source-Using-Langchain",
+   "demo_url": null,
+   "technologies": [
+    "Jupyter Notebook",
+    "agents",
+    "arxiv",
+    "faiss",
+    "langchain",
+    "langsmith",
+    "llm",
+    "openai",
+    "rag",
+    "vectorstore",
+    "wikipedia"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 16,
+   "slug": "n8n-creator-voice-model",
+   "summary": "An intelligent voice assistant to **ask questions about your n8n workflows** \u2014 using your **voice**!",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/n8n-creator-voice-model",
+   "demo_url": null,
+   "technologies": [
+    "Python"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 17,
+   "slug": "airline-demand-tracker",
+   "summary": "Airline Demand Tracker | Dash + Plotly + AviationStack       Monitor real-time flight schedules, pricing trends, and route popularity using live airline data from the AviationStack API. This interactive web app provides AI-powered insights via Gemini and stunning visualizations using Dash & Plotly.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/Airline-Demand-Tracker",
+   "demo_url": null,
+   "technologies": [
+    "Python"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 18,
+   "slug": "pathfinding-visualizer-ts",
+   "summary": null,
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/pathfinding-visualizer-ts",
+   "demo_url": "https://pathfinding-visualizer-gray.vercel.app",
+   "technologies": [
+    "TypeScript"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 19,
+   "slug": "realtime-device-tracker",
+   "summary": "The Real-Time Location Sharing App is a web-based application that enables users to share and view their real-time locations with others on an interactive map. Built with Node.js, Socket.io, and Leaflet.js, this application provides a seamless experience for tracking and visualizing locations dynamically.",
+   "description": null,
+   "repo_url": "https://github.com/ChitrakshSuri/Realtime-Device-Tracker",
+   "demo_url": "https://realtime-device-tracker-seven.vercel.app",
+   "technologies": [
+    "JavaScript"
+   ],
+   "category": "other",
+   "origin": "personal"
+  },
+  {
+   "id": 20,
+   "slug": "qwen-indian-automotive-finetuning",
+   "summary": "Fine-tuning Qwen3.5-0.8B on Indian automotive data using LoRA and Unsloth.",
+   "description": "Fine-tunes the small language model Qwen3.5-0.8B with LoRA (rank 16) and Unsloth on a custom dataset of 411 prompt-completion examples covering 33 Indian-market car models, trained on Google Colab with an NVIDIA Tesla T4, and compares the base and fine-tuned models. The LoRA adapter is published on Hugging Face.",
+   "repo_url": "https://github.com/ChitrakshSuri/qwen-indian-automotive-finetuning",
+   "demo_url": null,
+   "technologies": [
+    "Qwen3.5-0.8B",
+    "LoRA",
+    "Unsloth",
+    "Google Colab",
+    "Hugging Face"
+   ],
+   "category": "other",
+   "origin": "personal"
+  }
+ ],
+ "skills": [
+  {
+   "id": 1,
+   "name": "Python",
+   "category": "language"
+  },
+  {
+   "id": 2,
+   "name": "asyncio",
+   "category": "concept"
+  },
+  {
+   "id": 3,
+   "name": "FastAPI",
+   "category": "framework"
+  },
+  {
+   "id": 4,
+   "name": "WebSockets",
+   "category": "concept"
+  },
+  {
+   "id": 5,
+   "name": "LLM application development (Anthropic Claude API)",
+   "category": "ai"
+  },
+  {
+   "id": 6,
+   "name": "Retrieval-augmented generation (PostgreSQL, pgvector)",
+   "category": "ai"
+  },
+  {
+   "id": 7,
+   "name": "Speech pipelines (voice activity detection, streaming STT and TTS)",
+   "category": "ai"
+  },
+  {
+   "id": 8,
+   "name": "Docker",
+   "category": "tool"
+  },
+  {
+   "id": 9,
+   "name": "PostgreSQL",
+   "category": "database"
+  },
+  {
+   "id": 10,
+   "name": "Observability (Prometheus metrics, structured logging)",
+   "category": "concept"
+  },
+  {
+   "id": 11,
+   "name": "Automated testing (pytest)",
+   "category": "concept"
+  },
+  {
+   "id": 13,
+   "name": "C/C++",
+   "category": "language"
+  },
+  {
+   "id": 14,
+   "name": "LangChain",
+   "category": "genai"
+  },
+  {
+   "id": 15,
+   "name": "LangGraph",
+   "category": "genai"
+  },
+  {
+   "id": 16,
+   "name": "RAG",
+   "category": "genai"
+  },
+  {
+   "id": 17,
+   "name": "LangSmith",
+   "category": "genai"
+  },
+  {
+   "id": 18,
+   "name": "Multi-Agent Systems",
+   "category": "genai"
+  },
+  {
+   "id": 19,
+   "name": "Voice Agents",
+   "category": "genai"
+  },
+  {
+   "id": 20,
+   "name": "AI Avatars",
+   "category": "genai"
+  },
+  {
+   "id": 21,
+   "name": "FAISS",
+   "category": "vector database"
+  },
+  {
+   "id": 22,
+   "name": "Milvus",
+   "category": "vector database"
+  },
+  {
+   "id": 23,
+   "name": "Qdrant",
+   "category": "vector database"
+  },
+  {
+   "id": 24,
+   "name": "Pinecone",
+   "category": "vector database"
+  },
+  {
+   "id": 27,
+   "name": "Supabase",
+   "category": "backend"
+  },
+  {
+   "id": 29,
+   "name": "n8n",
+   "category": "automation"
+  },
+  {
+   "id": 30,
+   "name": "Relevance AI",
+   "category": "automation"
+  },
+  {
+   "id": 31,
+   "name": "Git",
+   "category": "tools"
+  },
+  {
+   "id": 32,
+   "name": "Linux",
+   "category": "tools"
+  },
+  {
+   "id": 44,
+   "name": "Generative AI (GenAI)",
+   "category": "genai"
+  },
+  {
+   "id": 45,
+   "name": "Large Language Models (LLMs)",
+   "category": "genai"
+  },
+  {
+   "id": 46,
+   "name": "AI Agents",
+   "category": "genai"
+  },
+  {
+   "id": 47,
+   "name": "Autonomous AI Agents",
+   "category": "genai"
+  },
+  {
+   "id": 48,
+   "name": "Agentic AI",
+   "category": "genai"
+  },
+  {
+   "id": 49,
+   "name": "Agent Orchestration",
+   "category": "genai"
+  },
+  {
+   "id": 50,
+   "name": "LLM Application Development",
+   "category": "genai"
+  },
+  {
+   "id": 51,
+   "name": "Prompt Engineering",
+   "category": "genai"
+  },
+  {
+   "id": 52,
+   "name": "Context Engineering",
+   "category": "genai"
+  },
+  {
+   "id": 53,
+   "name": "LLM Tool Calling",
+   "category": "genai"
+  },
+  {
+   "id": 54,
+   "name": "Function Calling",
+   "category": "genai"
+  },
+  {
+   "id": 55,
+   "name": "Model Context Protocol (MCP)",
+   "category": "genai"
+  },
+  {
+   "id": 56,
+   "name": "Retrieval-Augmented Generation (RAG)",
+   "category": "genai"
+  },
+  {
+   "id": 57,
+   "name": "Conversational AI",
+   "category": "genai"
+  },
+  {
+   "id": 58,
+   "name": "Conversational SQL Agents",
+   "category": "genai"
+  },
+  {
+   "id": 59,
+   "name": "AI Workflow Automation",
+   "category": "genai"
+  },
+  {
+   "id": 60,
+   "name": "AI Application Development",
+   "category": "genai"
+  },
+  {
+   "id": 61,
+   "name": "Structured Output Generation",
+   "category": "genai"
+  },
+  {
+   "id": 62,
+   "name": "LLM Evaluation",
+   "category": "genai"
+  },
+  {
+   "id": 63,
+   "name": "LLM Observability",
+   "category": "genai"
+  },
+  {
+   "id": 64,
+   "name": "AI Integration",
+   "category": "genai"
+  },
+  {
+   "id": 65,
+   "name": "REST API Development",
+   "category": "backend"
+  },
+  {
+   "id": 66,
+   "name": "API Integration",
+   "category": "backend"
+  },
+  {
+   "id": 67,
+   "name": "Backend Architecture",
+   "category": "backend"
+  },
+  {
+   "id": 68,
+   "name": "Asynchronous Programming",
+   "category": "backend"
+  },
+  {
+   "id": 69,
+   "name": "Event-Driven Architecture",
+   "category": "backend"
+  },
+  {
+   "id": 70,
+   "name": "Server-Sent Events (SSE)",
+   "category": "backend"
+  },
+  {
+   "id": 71,
+   "name": "Streaming Responses",
+   "category": "backend"
+  },
+  {
+   "id": 72,
+   "name": "Authentication & Authorization",
+   "category": "backend"
+  },
+  {
+   "id": 73,
+   "name": "OAuth 2.0",
+   "category": "backend"
+  },
+  {
+   "id": 74,
+   "name": "Keycloak",
+   "category": "backend"
+  },
+  {
+   "id": 75,
+   "name": "Multi-Tenant Architecture",
+   "category": "backend"
+  },
+  {
+   "id": 76,
+   "name": "Database Design",
+   "category": "backend"
+  },
+  {
+   "id": 77,
+   "name": "SQL",
+   "category": "backend"
+  },
+  {
+   "id": 78,
+   "name": "Redis",
+   "category": "backend"
+  },
+  {
+   "id": 79,
+   "name": "API Testing",
+   "category": "backend"
+  },
+  {
+   "id": 80,
+   "name": "Pytest",
+   "category": "backend"
+  },
+  {
+   "id": 81,
+   "name": "GitHub",
+   "category": "backend"
+  },
+  {
+   "id": 82,
+   "name": "Machine Learning Fundamentals",
+   "category": "machine learning"
+  },
+  {
+   "id": 83,
+   "name": "Supervised Learning",
+   "category": "machine learning"
+  },
+  {
+   "id": 84,
+   "name": "Unsupervised Learning",
+   "category": "machine learning"
+  },
+  {
+   "id": 85,
+   "name": "Classification",
+   "category": "machine learning"
+  },
+  {
+   "id": 86,
+   "name": "Regression",
+   "category": "machine learning"
+  },
+  {
+   "id": 87,
+   "name": "Feature Engineering",
+   "category": "machine learning"
+  },
+  {
+   "id": 88,
+   "name": "Model Training",
+   "category": "machine learning"
+  },
+  {
+   "id": 89,
+   "name": "Model Evaluation",
+   "category": "machine learning"
+  },
+  {
+   "id": 90,
+   "name": "Model Optimization",
+   "category": "machine learning"
+  },
+  {
+   "id": 91,
+   "name": "Scikit-learn",
+   "category": "machine learning"
+  },
+  {
+   "id": 92,
+   "name": "PyTorch",
+   "category": "machine learning"
+  },
+  {
+   "id": 93,
+   "name": "Neural Networks",
+   "category": "deep learning"
+  },
+  {
+   "id": 94,
+   "name": "Artificial Neural Networks (ANN)",
+   "category": "deep learning"
+  },
+  {
+   "id": 95,
+   "name": "Deep Learning Fundamentals",
+   "category": "deep learning"
+  },
+  {
+   "id": 96,
+   "name": "Forward Propagation",
+   "category": "deep learning"
+  },
+  {
+   "id": 97,
+   "name": "Backpropagation",
+   "category": "deep learning"
+  },
+  {
+   "id": 98,
+   "name": "Gradient Descent",
+   "category": "deep learning"
+  },
+  {
+   "id": 99,
+   "name": "Loss Functions",
+   "category": "deep learning"
+  },
+  {
+   "id": 100,
+   "name": "Optimizers",
+   "category": "deep learning"
+  },
+  {
+   "id": 101,
+   "name": "Transformers",
+   "category": "deep learning"
+  },
+  {
+   "id": 102,
+   "name": "Attention Mechanisms",
+   "category": "deep learning"
+  },
+  {
+   "id": 103,
+   "name": "Self-Attention",
+   "category": "deep learning"
+  },
+  {
+   "id": 104,
+   "name": "Embedding Layers",
+   "category": "deep learning"
+  },
+  {
+   "id": 105,
+   "name": "Tokenization",
+   "category": "deep learning"
+  },
+  {
+   "id": 106,
+   "name": "Model Architecture",
+   "category": "deep learning"
+  },
+  {
+   "id": 107,
+   "name": "PyTorch Model Implementation",
+   "category": "deep learning"
+  },
+  {
+   "id": 108,
+   "name": "Natural Language Processing (NLP)",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 109,
+   "name": "Text Processing",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 110,
+   "name": "Text Embeddings",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 111,
+   "name": "Semantic Search",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 112,
+   "name": "Vector Search",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 113,
+   "name": "Hybrid Search",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 114,
+   "name": "BM25",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 115,
+   "name": "Information Retrieval",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 116,
+   "name": "Reranking",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 117,
+   "name": "Similarity Search",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 118,
+   "name": "Schema-Aware Retrieval",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 119,
+   "name": "Vector Databases",
+   "category": "nlp and retrieval"
+  },
+  {
+   "id": 120,
+   "name": "LiteLLM",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 121,
+   "name": "Hugging Face Transformers",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 122,
+   "name": "Hugging Face Datasets",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 123,
+   "name": "Hugging Face PEFT",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 124,
+   "name": "TRL",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 125,
+   "name": "Unsloth",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 126,
+   "name": "Sentence Transformers",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 127,
+   "name": "MCP Servers",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 128,
+   "name": "MCP Clients",
+   "category": "llm frameworks"
+  },
+  {
+   "id": 129,
+   "name": "LLM Fine-Tuning",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 130,
+   "name": "Supervised Fine-Tuning (SFT)",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 131,
+   "name": "Parameter-Efficient Fine-Tuning (PEFT)",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 132,
+   "name": "LoRA",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 133,
+   "name": "QLoRA",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 134,
+   "name": "LoRA Adapters",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 135,
+   "name": "Model Quantization",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 136,
+   "name": "Transfer Learning",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 137,
+   "name": "Dataset Preparation",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 138,
+   "name": "Model Inference",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 139,
+   "name": "Open-Source LLMs",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 140,
+   "name": "Qwen Models",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 141,
+   "name": "Google Colab",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 142,
+   "name": "GPU-Based Training",
+   "category": "fine-tuning"
+  },
+  {
+   "id": 143,
+   "name": "Docker Compose",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 144,
+   "name": "Kubernetes",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 145,
+   "name": "AWS",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 146,
+   "name": "Amazon EKS",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 147,
+   "name": "Helm",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 148,
+   "name": "Containerization",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 149,
+   "name": "Application Deployment",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 150,
+   "name": "CI/CD Fundamentals",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 151,
+   "name": "Cloud Infrastructure",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 152,
+   "name": "Production Debugging",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 153,
+   "name": "Application Monitoring",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 154,
+   "name": "Environment Configuration",
+   "category": "cloud and devops"
+  },
+  {
+   "id": 155,
+   "name": "Voice AI Agents",
+   "category": "voice ai"
+  },
+  {
+   "id": 156,
+   "name": "Real-Time Voice Applications",
+   "category": "voice ai"
+  },
+  {
+   "id": 157,
+   "name": "Speech-to-Text (STT)",
+   "category": "voice ai"
+  },
+  {
+   "id": 158,
+   "name": "Text-to-Speech (TTS)",
+   "category": "voice ai"
+  },
+  {
+   "id": 159,
+   "name": "Speech Recognition",
+   "category": "voice ai"
+  },
+  {
+   "id": 160,
+   "name": "Real-Time Audio Processing",
+   "category": "voice ai"
+  },
+  {
+   "id": 161,
+   "name": "Voice Agent Orchestration",
+   "category": "voice ai"
+  },
+  {
+   "id": 162,
+   "name": "Conversation Turn-Taking",
+   "category": "voice ai"
+  },
+  {
+   "id": 163,
+   "name": "Low-Latency Voice Systems",
+   "category": "voice ai"
+  },
+  {
+   "id": 164,
+   "name": "Deepgram",
+   "category": "voice ai"
+  },
+  {
+   "id": 165,
+   "name": "Cartesia",
+   "category": "voice ai"
+  },
+  {
+   "id": 166,
+   "name": "Whisper",
+   "category": "voice ai"
+  },
+  {
+   "id": 167,
+   "name": "OpenAI Audio APIs",
+   "category": "voice ai"
+  },
+  {
+   "id": 168,
+   "name": "Relational Databases",
+   "category": "databases"
+  },
+  {
+   "id": 169,
+   "name": "SQL Querying",
+   "category": "databases"
+  },
+  {
+   "id": 170,
+   "name": "Database Schema Analysis",
+   "category": "databases"
+  },
+  {
+   "id": 171,
+   "name": "Schema Retrieval",
+   "category": "databases"
+  },
+  {
+   "id": 172,
+   "name": "Database Integration",
+   "category": "databases"
+  },
+  {
+   "id": 173,
+   "name": "Alembic",
+   "category": "databases"
+  },
+  {
+   "id": 174,
+   "name": "Database Migrations",
+   "category": "databases"
+  },
+  {
+   "id": 175,
+   "name": "JavaScript",
+   "category": "frontend"
+  },
+  {
+   "id": 176,
+   "name": "React.js",
+   "category": "frontend"
+  },
+  {
+   "id": 177,
+   "name": "HTML5",
+   "category": "frontend"
+  },
+  {
+   "id": 178,
+   "name": "CSS3",
+   "category": "frontend"
+  },
+  {
+   "id": 179,
+   "name": "Bootstrap",
+   "category": "frontend"
+  },
+  {
+   "id": 180,
+   "name": "Three.js",
+   "category": "frontend"
+  },
+  {
+   "id": 181,
+   "name": "Frontend Integration",
+   "category": "frontend"
+  },
+  {
+   "id": 182,
+   "name": "Responsive Web Development",
+   "category": "frontend"
+  },
+  {
+   "id": 183,
+   "name": "C",
+   "category": "programming languages"
+  },
+  {
+   "id": 184,
+   "name": "C++",
+   "category": "programming languages"
+  }
+ ],
+ "knowledge_documents": [
+  {
+   "id": 5,
+   "source_uri": "knowledge/docs/resume/agentiq.md",
+   "title": "AgentIQ (Prismberry Technologies)",
+   "kind": "project",
+   "visibility": "public",
+   "verification_status": "verified"
+  },
+  {
+   "id": 11,
+   "source_uri": "knowledge/docs/resume/research-emotion-aware-agents.md",
+   "title": "Research paper on emotion-aware AI agents",
+   "kind": "research",
+   "visibility": "public",
+   "verification_status": "verified"
+  },
+  {
+   "id": 21,
+   "source_uri": "github:ChitrakshSuri/AutoPresence/README.md",
+   "title": "AutoPresence README",
+   "kind": "github",
+   "visibility": "public",
+   "verification_status": "verified"
+  }
+ ],
+ "research_chunks": [
+  {
+   "ordinal": 0,
+   "heading": "Advances in Emotion-Aware AI Agents for Mental & Emotional Health",
+   "content": "Published at IEEE SCEECS, 2026 (https://ieeexplore.ieee.org/document/11429907).\n\nChitraksh built a multimodal AI agent that combines text, speech and facial emotion recognition for mental health support."
+  }
+ ],
+ "github_repos": [
+  {
+   "id": 10,
+   "name": "i-can-code",
+   "visibility": "public",
+   "verification_status": "verified",
+   "excluded": false
+  },
+  {
+   "id": 40,
+   "name": "ecowiser-notes-project",
+   "visibility": "public",
+   "verification_status": "verified",
+   "excluded": false
+  },
+  {
+   "id": 5,
+   "name": "AutoPresence",
+   "visibility": "public",
+   "verification_status": "verified",
+   "excluded": false
+  },
+  {
+   "id": 41,
+   "name": "ecowiser-project",
+   "visibility": "public",
+   "verification_status": "verified",
+   "excluded": false
+  },
+  {
+   "id": 42,
+   "name": "YES-Internship-Work",
+   "visibility": "public",
+   "verification_status": "verified",
+   "excluded": false
+  },
+  {
+   "id": 34,
+   "name": "abes-backend",
+   "visibility": "public",
+   "verification_status": "verified",
+   "excluded": false
+  }
+ ],
+ "certifications": []
+}

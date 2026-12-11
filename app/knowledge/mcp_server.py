@@ -46,6 +46,11 @@ def build_server(tools: KnowledgeTools) -> MCPServer:
         return await run(tools.get_introduction)
 
     @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    async def get_certifications() -> dict[str, Any]:
+        """Certifications and job simulations he completed."""
+        return await run(tools.get_certifications)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
     async def list_projects(technology: str | None = None) -> dict[str, Any]:
         """List recorded projects, optionally only those using one technology."""
         return await run(tools.list_projects, technology)

@@ -1,0 +1,33 @@
+# Production override:  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# - no code mounts, no --reload; the app is reachable only through `web` (host port 8001 is not published)
+# - metrics and debug endpoints off, per-IP limits use the edge's X-Forwarded-For
+# Set in .env (never committed): ANTHROPIC_API_KEY ..., POSTGRES_PASSWORD (a real one), ALLOWED_ORIGINS, VISITOR_MAX_SESSION_S.
+services:
+  app:
+    ports: !reset []
+    volumes: !override
+      - voice-data:/srv/data
+    environment:
+      - METRICS_DB_PATH=/srv/data/metrics.db
+      - LANGSMITH_TRACING=false
+      - LANGCHAIN_TRACING_V2=false
+      - DATABASE_URL=postgresql://voice:${POSTGRES_PASSWORD:?set a real POSTGRES_PASSWORD}@db:5432/voice
+      - METRICS_ENABLED=false
+      - DEBUG_ENDPOINTS_ENABLED=false
+      - TRUST_PROXY_HEADERS=true
+      - VISITOR_MAX_SESSION_S=${VISITOR_MAX_SESSION_S:-180}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-https://www.chitrakshsuri.in}
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    restart: unless-stopped
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a real POSTGRES_PASSWORD}
+    restart: unless-stopped
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile.prod
+    ports: !override
+      - "${WEB_PORT:-8080}:8080"
+    volumes: !reset []
+    restart: unless-stopped

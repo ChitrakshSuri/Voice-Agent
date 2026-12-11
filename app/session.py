@@ -36,8 +36,8 @@ from app.pipeline.turn_detector import EmptyTurn, LateTranscript, TurnDetector, 
 from app.pipeline.vad_model import SileroModel, SileroVadStream
 from app.pipeline.vad_state import VadConfig, VadEvent, VadStateMachine
 from app.prompts import load_system_prompt
-from app.protocol import (AudioFormat, AudioReceived, BargeInHint, Error, Features, Interrupted, PlaybackEnded, PlaybackStarted,
-                          Ping, Pong, State, Transcript, Vad, parse_control)
+from app.protocol import (AudioFormat, AudioReceived, BargeInHint, Error, Features, Interrupted, ModeSet, PlaybackEnded, PlaybackStarted,
+                          Ping, Pong, SeedContext, SetMode, State, Transcript, Vad, parse_control)
 from app.providers.llm_base import LLMProvider, LLMStats
 from app.providers.stt_base import STTEvent, STTProvider
 from app.providers.tts_base import TTSProvider
@@ -99,10 +99,14 @@ class Session:
         hub: MetricsHub | None = None,
         knowledge=None,  # KnowledgeService | None: grounds answers about the portfolio owner in stored public records
         agent_runtime=None,  # AgentRuntime | None: when set, answers come from the shared agent runtime (tools) instead of `llm`
+        turn_gate=None,  # (mode) -> Decision: per-client quota and global budget, checked before every agent answer
+        max_session_s: float | None = None,  # per-session call limit (visitors); default settings.max_session_s
     ) -> None:
         self.ws = ws
         self.settings = settings
         self.session_id = uuid.uuid4().hex[:12]
+        self.max_session_s = settings.max_session_s if max_session_s is None else max_session_s
+        self._context_seeded = False
         self._hub = hub or get_hub()
         self._sm = SessionMetrics(self._hub, self.session_id)
         self._resp: ResponseContext | None = None  # the response (generation) currently being produced/played
@@ -161,7 +165,7 @@ class Session:
             from app.agent.runtime import ModelMode
             from app.agent.voice import AgentVoiceLLM
             llm = AgentVoiceLLM(agent_runtime, session_id=self.session_id, mode=ModelMode(settings.voice_agent_mode),
-                                emit=self._on_agent_event, fallback_text=settings.llm_fallback_text)
+                                emit=self._on_agent_event, fallback_text=settings.llm_fallback_text, turn_gate=turn_gate)
         self._llm = llm
         self._knowledge = knowledge
         self._conv = Conversation(settings.llm_history_token_budget)
@@ -612,7 +616,7 @@ class Session:
     async def run(self) -> None:
         """Receive loop. Returns when the client disconnects, goes idle or hits a limit."""
         idle = self.settings.ws_idle_timeout_s
-        max_s = self.settings.max_session_s
+        max_s = self.max_session_s
         try:
             while True:
                 remaining = max_s - (time.monotonic() - self._started_at) if max_s > 0 else float("inf")
@@ -726,6 +730,10 @@ class Session:
                 self._resp.played_until_ms = int(msg.played_ms)
             if self._is_current_generation(msg.generation_id):  # an ack for an older generation must not move the state
                 self._on_playback_ended()
+        elif isinstance(msg, SetMode):
+            await self._on_set_mode(msg.mode)
+        elif isinstance(msg, SeedContext):
+            self._on_seed_context(msg)
         elif isinstance(msg, BargeInHint):
             if self.settings.barge_in_enabled and self.settings.barge_in_browser_hint:
                 if not self._is_current_generation(msg.generation_id):
@@ -734,6 +742,39 @@ class Session:
                     log.info("barge_in_hint_ignored", extra={"state": self.machine.state.value})
         else:
             log.debug("ignored_control_message", extra={"msg_type": msg.type})
+
+    async def _on_set_mode(self, mode: str) -> None:
+        """The browser picks Quick / Balanced / Deep for the next answers. Only meaningful when the agent runtime answers; quotas are checked per
+        answer (turn_gate), so changing the mode never bypasses them."""
+        from app.agent.runtime import ModelMode
+        current = getattr(self._llm, "mode", None)
+        if not self._agent or current is None:
+            await self._send_text(ModeSet(mode=ModelMode(self.settings.voice_agent_mode).value, accepted=False).model_dump_json())
+            return
+        self._llm.mode = ModelMode(mode)
+        log.info("mode_set", extra={"mode": mode})
+        await self._send_text(ModeSet(mode=mode).model_dump_json())
+
+    def _on_seed_context(self, msg: SeedContext) -> None:
+        """Continue the text conversation by voice: accepted once, and only before the first turn. The history is cleaned so it always
+        starts with a user turn and alternates (the model API requires it)."""
+        if self._context_seeded or self._conv.messages:
+            log.info("seed_context_ignored")
+            return
+        self._context_seeded = True
+        turns: list[dict] = []
+        for t in msg.history:
+            if not turns and t.role != "user":
+                continue
+            if turns and turns[-1]["role"] == t.role:
+                turns[-1]["content"] += "\n" + t.content
+            else:
+                turns.append({"role": t.role, "content": t.content})
+        if turns and turns[-1]["role"] == "user":  # the next real turn is a user turn: keep alternation
+            turns.pop()
+        for t in turns:
+            (self._conv.add_user if t["role"] == "user" else self._conv.add_assistant)(t["content"])
+        log.info("context_seeded", extra={"turns": len(turns)})
 
     # ---- audio stage: queue -> pre-roll -> VAD -> state machine -> gate -> STT ----
     async def _audio_loop(self) -> None:
@@ -1215,6 +1256,8 @@ class Session:
             barge_in=self.settings.barge_in_enabled,
             browser_hint=self.settings.barge_in_enabled and self.settings.barge_in_browser_hint,
             generation_header=True,
+            max_session_s=self.max_session_s or None,
+            mode=getattr(getattr(self._llm, 'mode', None), 'value', None),
         ).model_dump_json())
 
     @staticmethod

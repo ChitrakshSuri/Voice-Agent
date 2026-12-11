@@ -9,6 +9,7 @@ services:
     volumes:
       - ./app:/srv/app              # live code reload during development
       - ./tests:/srv/tests          # new tests / fixtures visible without a rebuild
+      - ./client:/srv/client:ro     # the static-client tests read the current files
       - ./prompts:/srv/prompts      # edit the system prompt, applies from the next session
       - voice-data:/srv/data        # SQLite metrics database survives restarts
       - ./alembic:/srv/alembic      # migrations, applied automatically on first database use
