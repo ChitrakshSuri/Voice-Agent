@@ -1,4 +1,4 @@
-import { conv, MODES, MODE_HINT } from './store.js';
+import { conv } from './store.js';
 import { ask, getJSON, AskError } from './chat.js';
 import { VoiceCall } from './call.js';
 
@@ -59,19 +59,6 @@ function fillProfile(p) {
     const i = $(img); i.src = p.photo_url; i.referrerPolicy = 'no-referrer';
     i.onload = () => { i.hidden = false; $(ph).hidden = true; };
   }
-  const bio = $('bio'); bio.textContent = p.summary || '';
-  if ((p.summary || '').length > 320) {
-    bio.style.cssText = 'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden';
-    const more = el('button', 'retry', 'Read more'); more.type = 'button';
-    more.onclick = () => { const open = bio.style.overflow === ''; bio.style.cssText = open ? 'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden' : ''; more.textContent = open ? 'Read more' : 'Show less'; };
-    bio.after(more);
-  }
-  const links = parseJSON(p.links) || {}, box = $('links');
-  const add = (label, href) => { if (typeof href === 'string' && /^(https?:|mailto:)/.test(href)) { const a = el('a', '', label); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; box.append(a); } };
-  add('GitHub', links.github); add('LinkedIn', links.linkedin); add('Portfolio', links.portfolio);
-  if (p.contact_public && p.contact?.email) add('Email', 'mailto:' + p.contact.email);
-  add('Résumé', p.resume_url);
-  $('avail').textContent = p.availability || '';
 }
 
 const STATIC_CARDS = [
@@ -95,46 +82,25 @@ function buildCards(projects) {
 }
 
 // ---------- views ----------
-function setTab(name) {
-  st.view = name;
-  $('profileView').hidden = name !== 'profile'; $('chatView').hidden = name !== 'chat';
-  $('tabProfile').setAttribute('aria-selected', name === 'profile'); $('tabChat').setAttribute('aria-selected', name === 'chat');
-  if (name === 'chat') { renderEmpty(); scrollDown(true); }
-}
 function screen(name) { // 'call' | 'ended' | null
   $('callView').hidden = name !== 'call'; $('endedView').hidden = name !== 'ended';
 }
-$('tabProfile').onclick = () => setTab('profile');
-$('tabChat').onclick = () => { setTab('chat'); $('input').focus(); };
-
-// ---------- modes ----------
-function buildModes() {
-  for (const box of [$('modes'), $('callModes')]) {
-    box.textContent = '';
-    for (const m of MODES) {
-      const b = el('button', '', m); b.type = 'button'; b.setAttribute('role', 'radio'); b.dataset.mode = m; b.title = MODE_HINT[m];
-      b.onclick = () => chooseMode(m);
-      box.append(b);
-    }
-  }
-  paintModes();
+// the welcome (topic cards) shows until the conversation starts
+function syncWelcome() {
+  const started = !!msgs.querySelector('.msg');
+  $('welcome').hidden = started; $('newChat').hidden = !started;
 }
-function paintModes() { document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-checked', b.dataset.mode === st.mode)); }
-function chooseMode(m) { st.mode = m; paintModes(); st.call?.setMode(m); }
+$('newChat').onclick = () => { if (st.busy) st.abort?.abort(); conv.turns.length = 0; msgs.textContent = ''; syncWelcome(); $('input').focus(); };
 
 // ---------- chat ----------
 const msgs = $('msgs');
-function renderEmpty() {
-  if (!msgs.children.length) msgs.append(el('p', 'empty', 'Ask anything about Chitraksh’s projects, experience, research or skills.'));
-}
 function scrollDown(force) {
   const p = $('page');
   if (force || p.scrollHeight - p.scrollTop - p.clientHeight < 140) p.scrollTop = p.scrollHeight;
 }
 function addMsg(role, text) {
-  msgs.querySelector('.empty')?.remove();
   const m = el('div', 'msg ' + role); if (text) renderText(m, text);
-  msgs.append(m); scrollDown(true); return m;
+  msgs.append(m); syncWelcome(); scrollDown(true); return m;
 }
 function setBusy(on) {
   st.busy = on; $('stopBtn').hidden = !on; $('sendBtn').hidden = on; $('input').disabled = false;
@@ -148,7 +114,6 @@ const ACTIVITY = { 'agent.started': 'Thinking…', 'agent.response_started': 'Wr
 async function submit(question) {
   question = (question || '').trim().slice(0, 500);
   if (!question || st.busy) return;
-  if (st.view !== 'chat') setTab('chat');
   const history = conv.history();
   addMsg('user', question);
   const box = addMsg('assistant');
@@ -185,20 +150,20 @@ async function submit(question) {
         r.onclick = () => { box.remove(); submit(question); }; box.append(r);
       }
     }
-  } finally { st.abort = null; setBusy(false); scrollDown(); $('input').focus({ preventScroll: true }); }
+  } finally { st.abort = null; setBusy(false); syncWelcome(); scrollDown(); $('input').focus({ preventScroll: true }); }
 }
 $('composer').addEventListener('submit', (e) => { e.preventDefault(); submit($('input').value); });
 
 // ---------- voice call ----------
 let tick = null;
 const STATUS = { idle: 'Connected', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking…', interrupted: 'Listening…' };
-function fmt(s) { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+function fmt(s) { s = Math.max(0, Math.round(s)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }
 
 function startCall() {
   if (st.call || st.busy) { if (st.busy) toast('Wait for the current answer to finish, or stop it first.'); return; }
   if (!navigator.mediaDevices?.getUserMedia) { toast('Voice calls need a secure (https) connection and a microphone.'); return; }
   st.callTurns = []; $('caps').textContent = ''; $('muteBtn').setAttribute('aria-pressed', 'false');
-  $('callStatus').textContent = 'Connecting…'; $('timer').textContent = '0:00'; $('left').textContent = '';
+  $('callStatus').textContent = 'Connecting…'; $('timer').textContent = '00:00'; $('left').textContent = '';
   $('prg').style.strokeDashoffset = '0'; document.body.dataset.agent = 'idle'; document.body.dataset.user = 'silent';
   screen('call');
   const t0 = performance.now(); let max = null, interrupted = false;
@@ -211,7 +176,7 @@ function startCall() {
     onLevel: (l) => document.documentElement.style.setProperty('--level', l.toFixed(2)),
     onNotice: (m) => toast(m),
     onFeatures: ({ maxSessionS }) => { max = maxSessionS; },
-    onMode: (m, ok) => { st.mode = m; paintModes(); if (!ok) toast('That mode is unavailable right now.'); },
+    onMode: (m, ok) => { if (ok) st.mode = m; },
     onCaption: (role, text, final, dropped) => {
       const caps = $('caps');
       if (dropped) { live[role]?.remove(); delete live[role]; return; }
@@ -240,7 +205,7 @@ function startCall() {
     tick = setInterval(() => {
       const e = (performance.now() - t0) / 1000; $('timer').textContent = fmt(e);
       if (max) {
-        const left = max - e; $('prg').style.strokeDashoffset = String(351.86 * Math.min(1, e / max));
+        const left = max - e; $('prg').style.strokeDashoffset = String(56.55 * Math.min(1, e / max));
         $('left').textContent = left > 60 ? `${Math.ceil(left / 60)} minutes left` : `${Math.max(0, Math.round(left))}s left`;
       }
     }, 1000);
@@ -256,24 +221,27 @@ function finishCall(reason, secs) {
   for (const t of st.callTurns) addMsg(t.role, t.text);
   screen('ended');
 }
-$('callBtn').onclick = startCall;
+$('callBtn').onclick = startCall; $('callBtn2').onclick = startCall;
+$('backBtn').onclick = () => st.call?.end(); // then the link takes you home
 $('again').onclick = startCall;
 $('endBtn').onclick = () => st.call?.end();
 $('muteBtn').onclick = () => { const on = $('muteBtn').getAttribute('aria-pressed') !== 'true'; $('muteBtn').setAttribute('aria-pressed', on); $('muteBtn').lastChild.textContent = on ? 'Unmute' : 'Mute'; st.call?.setMuted(on); };
 $('transcriptBtn').onclick = () => { const tr = $('transcript'); tr.hidden = !tr.hidden; $('transcriptBtn').textContent = tr.hidden ? 'View Transcript' : 'Hide Transcript'; };
-$('toChat').onclick = () => { screen(null); setTab('chat'); };
+$('toChat').onclick = () => { screen(null); $('input').focus(); };
 window.addEventListener('pagehide', () => st.call?.end());
 
 // ---------- embed ----------
 if (EMBED) {
-  const c = $('closeEmbed'); c.hidden = false;
+  const c = $('closeEmbed'); c.hidden = false; $('homeLink').hidden = true;
   c.onclick = () => parent.postMessage({ type: 'cs-assistant:close' }, '*');
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && !st.call) c.click(); });
 }
 
 // ---------- boot ----------
-buildModes(); buildCards([]); syncSend();
+buildCards([]); syncSend(); syncWelcome();
 Promise.all([getJSON('/api/knowledge/profile'), getJSON('/api/knowledge/projects')]).then(([p, pr]) => {
   if (p) fillProfile(p);
   buildCards(Array.isArray(pr) ? pr : pr?.projects);
 });
+// the landing page's "Start a call" opens this page straight into a call
+if (!EMBED && new URLSearchParams(location.search).get('call') === '1') startCall();

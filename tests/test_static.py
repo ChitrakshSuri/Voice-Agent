@@ -24,9 +24,11 @@ def test_backend_serves_no_frontend(client):
     assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_home_page_is_the_assistant_and_the_debug_call_page_remains():
+def test_home_page_is_the_landing_and_links_to_the_assistant():
     home = (CLIENT / "index.html").read_text()
-    assert 'src="main.js"' in home and 'href="app.css"' in home
+    assert 'href="assistant.html?call=1"' in home and 'href="assistant.html"' in home  # call and chat buttons
+    page = (CLIENT / "assistant.html").read_text()
+    assert 'src="main.js"' in page and 'href="app.css"' in page
     assert (CLIENT / "call.html").exists()  # the old minimal call page stays as a debug client
 
 
@@ -39,7 +41,7 @@ def test_pages_link_the_stylesheet_and_script():
 
 
 def test_every_element_id_main_js_uses_exists_in_the_assistant_page():
-    html = (CLIENT / "index.html").read_text()
+    html = (CLIENT / "assistant.html").read_text()
     js = (CLIENT / "main.js").read_text()
     wanted = set(re.findall(r"\$\('([A-Za-z]+)'\)", js)) | set(re.findall(r"\[\s*'(\w+)'\s*,\s*'(\w+)'\s*\]", js) and [])
     missing = {i for i in wanted if f'id="{i}"' not in html}
@@ -47,7 +49,7 @@ def test_every_element_id_main_js_uses_exists_in_the_assistant_page():
 
 
 def test_assistant_page_is_csp_friendly_and_never_injects_html():
-    html = (CLIENT / "index.html").read_text()
+    html = (CLIENT / "assistant.html").read_text()
     assert "<script>" not in html and " onclick=" not in html and 'style="' not in html  # CSP: script-src/style-src 'self'
     for name in ("main.js", "chat.js", "call.js", "store.js"):
         src = (CLIENT / name).read_text()

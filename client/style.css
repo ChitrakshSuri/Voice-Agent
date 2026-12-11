@@ -153,6 +153,9 @@ body.home .orb { background: var(--orange); }
        border-radius: 16px; padding: 14px 34px; box-shadow: 6px 6px 0 var(--ink); transition: transform .08s, box-shadow .08s; }
 .cta:hover { transform: translate(-1px, -1px); box-shadow: 7px 7px 0 var(--ink); }
 .cta:active { transform: translate(5px, 5px); box-shadow: 1px 1px 0 var(--ink); }
+.ctas { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; margin-top: 6px; }
+.ctas .cta { margin-top: 0; }
+.cta.alt { background: var(--card); color: var(--ink); }
 .cta:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
 .steps { list-style: none; display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; padding: 0; margin: 18px 0 0; }
 .steps li { background: var(--card); border: 2px solid var(--ink); border-radius: 12px; padding: 8px 14px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
