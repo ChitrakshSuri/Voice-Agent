@@ -237,11 +237,22 @@ if (EMBED) {
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && !st.call) c.click(); });
 }
 
+// ---------- edge fades: top/bottom fade appears only while there is more content in that direction ----------
+function fades(el) {
+  el.classList.add('fade');
+  const u = () => { el.classList.toggle('t', el.scrollTop > 4); el.classList.toggle('b', el.scrollHeight - el.scrollTop - el.clientHeight > 4); };
+  el.addEventListener('scroll', u, { passive: true });
+  new ResizeObserver(u).observe(el);
+  new MutationObserver(u).observe(el, { childList: true, subtree: true, characterData: true });
+  u();
+}
+['page', 'caps', 'transcript'].forEach((id) => fades($(id)));
+
 // ---------- boot ----------
 buildCards([]); syncSend(); syncWelcome();
 Promise.all([getJSON('/api/knowledge/profile'), getJSON('/api/knowledge/projects')]).then(([p, pr]) => {
   if (p) fillProfile(p);
   buildCards(Array.isArray(pr) ? pr : pr?.projects);
 });
-// the landing page's "Start a call" opens this page straight into a call
-if (!EMBED && new URLSearchParams(location.search).get('call') === '1') startCall();
+// the landing page's "Start a call" (/call) opens this page straight into a call
+if (!EMBED && (/\/call\/?$/.test(location.pathname) || new URLSearchParams(location.search).get('call') === '1')) startCall();

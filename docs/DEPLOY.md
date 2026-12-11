@@ -1,6 +1,6 @@
 # Deploying the assistant (host not chosen yet)
 
-One codebase, two experiences: the full assistant page (`/assistant.html`, e.g. `ai.chitrakshsuri.in`) and the compact `/embed` page that the
+One codebase, two experiences: the full assistant page (`/chat`, e.g. `ai.chitrakshsuri.in`) and the compact `/embed` page that the
 portfolio loads in an iframe through `widget.js`.
 
 ## Run the production stack

@@ -26,7 +26,7 @@ def test_backend_serves_no_frontend(client):
 
 def test_home_page_is_the_landing_and_links_to_the_assistant():
     home = (CLIENT / "index.html").read_text()
-    assert 'href="assistant.html?call=1"' in home and 'href="assistant.html"' in home  # call and chat buttons
+    assert 'href="call"' in home and 'href="chat"' in home  # call and chat buttons
     page = (CLIENT / "assistant.html").read_text()
     assert 'src="main.js"' in page and 'href="app.css"' in page
     assert (CLIENT / "call.html").exists()  # the old minimal call page stays as a debug client
