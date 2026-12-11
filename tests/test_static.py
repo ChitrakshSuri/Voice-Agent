@@ -87,3 +87,32 @@ def test_every_element_id_app_js_uses_exists_in_the_call_page():
 def test_nginx_proxies_ws_and_health_to_the_backend():
     conf = (CLIENT.parent / "frontend" / "nginx.conf").read_text()
     assert "location /ws" in conf and "proxy_pass http://app:8000" in conf and "location = /health" in conf
+
+
+def test_home_ctas_are_compact_pills_without_descriptions():
+    home = (CLIENT / "index.html").read_text()
+    assert 'class="choice ' not in home and "Have a natural voice conversation" not in home
+    blocks = home.split('<div class="choices')[1:]
+    assert len(blocks) == 2
+    for b in blocks:
+        b = b.split("</div>")[0]
+        assert b.count("<a ") == 2 and 'href="voice"' in b and 'href="chat"' in b and "<b>" not in b
+
+
+def test_voice_page_is_stacked_and_chat_voice_links_use_the_transition():
+    css = (CLIENT / "voice.css").read_text()
+    assert "grid-template-columns" not in css  # waveform first, transcript underneath: no side-by-side grid
+    assert (CLIENT / "voice.html").read_text().index('class="vstage') < (CLIENT / "voice.html").read_text().index('class="vpanel')
+    for page, script, link_id in (("chat.html", "chat-page.js", "voiceLink"), ("voice.html", "voice.js", "chatLink")):
+        assert f'id="{link_id}"' in (CLIENT / page).read_text()
+        assert "transition.js" in (CLIENT / script).read_text()
+    t = (CLIENT / "transition.js").read_text()
+    # presentation only: no network, no microphone, nothing but a direction and a time is carried across
+    assert "fetch(" not in t and "getUserMedia" not in t and "WebSocket" not in t and "innerHTML" not in t
+    assert "prefers-reduced-motion" in t
+
+
+def test_visualisation_loop_is_periodic_and_ambient_does_not_need_audio():
+    v = (CLIENT / "viz.js").read_text()
+    assert "LOOP = 12" in v and "el % LOOP" in v  # one wrapped clock: seamless, never ends
+    assert "prefers-reduced-motion" in v

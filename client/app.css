@@ -93,3 +93,16 @@ body.embed .bar{position:relative;padding-right:56px}
 body.embed .x{position:absolute;top:10px;right:12px}
 body.embed .ctrls{width:100%;margin-left:0;justify-content:space-between}
 body.embed .seg button{padding:5px 9px;font-size:12px}
+
+/* header link to the other conversation mode (Voice <-> Chat) */
+.swap{margin-left:auto;display:inline-flex;align-items:center;gap:7px;padding:7px 14px;border:1px solid var(--line);border-radius:999px;font-size:13px;text-decoration:none;background:rgba(255,255,255,.5);transition:background .2s,color .2s}
+.swap:hover{background:var(--forest);color:#fff;border-color:var(--forest)}
+
+/* AUDÉ transition between /chat and /voice (see transition.js) */
+@keyframes appin{from{opacity:0}to{opacity:1}}
+.app{animation:appin .26s ease-out backwards}
+html.xt-out .app{opacity:0;transform:scale(.985);transition:opacity .3s ease-in,transform .43s ease-in}
+.xt-canvas{position:fixed;inset:0;width:100vw;height:100vh;z-index:2000;pointer-events:none}
+.xt-canvas.block{pointer-events:auto}
+@media (prefers-reduced-motion:reduce){.app{animation:none}html.xt-out .app{transition:none}}
+@media (max-width:480px){.swap{padding:7px 12px}}

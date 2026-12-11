@@ -1,6 +1,7 @@
 import { conv, MODES } from './store.js';
 import { ask, getJSON, AskError } from './chat.js';
 import { $, el, toast, list, safeUrl, renderText, fades, scrollDown as sd } from './ui.js';
+import { link } from './transition.js';
 
 const EMBED = new URLSearchParams(location.search).get('embed') === '1' || /\/embed\/?$/.test(location.pathname);
 if (EMBED) document.body.classList.add('embed');
@@ -117,11 +118,12 @@ $('newChat').onclick = () => { st.abort?.abort(); conv.turns.length = 0; msgs.te
 
 // ---------- embed ----------
 if (EMBED) {
-  const c = $('closeEmbed'); c.hidden = false; $('homeLink').hidden = true; $('talkLink').hidden = true;
+  const c = $('closeEmbed'); c.hidden = false; $('homeLink').hidden = true; $('talkLink').hidden = true; $('voiceLink').hidden = true;
   c.onclick = () => parent.postMessage({ type: 'cs-assistant:close' }, '*');
   addEventListener('keydown', (e) => { if (e.key === 'Escape') c.click(); });
 }
 
+link($('voiceLink'), { dir: 'chat-voice' }); link($('talkLink'), { dir: 'chat-voice' });   // presentation only: /voice still opens in its Ready state
 fades($('page'));
 
 // ---------- boot ----------

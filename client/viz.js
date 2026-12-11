@@ -14,10 +14,17 @@ function fit(canvas) {
   return { c, w, h };
 }
 
+// Every temporal frequency below is an integer multiple of W0 = 2π / LOOP, so the whole animation repeats exactly every LOOP seconds.
+// The clock is wrapped with the same period, which keeps the numbers small forever and makes the wrap invisible (no jump, no end).
+const LOOP = 12, W0 = (2 * Math.PI) / LOOP;
+
 export class DotWave {
-  /** opts.getState(): 'ambient'|'listening'|'thinking'|'speaking'   opts.getLevel(): 0..1 (real signal)   opts.gap: dot spacing px */
+  /** opts.getState(): 'ambient'|'listening'|'thinking'|'speaking'   opts.getLevel(): 0..1 (real signal only)   opts.gap: dot spacing px
+   *  The ambient motion never depends on a signal: a real level only adds to it. */
   constructor(canvas, { getState = () => 'ambient', getLevel = () => 0, gap = 13 } = {}) {
     this.cv = canvas; this.getState = getState; this.getLevel = getLevel; this.gap = gap; this.lv = 0; this.t0 = performance.now(); this.raf = 0; this.visible = true; this.last = 0;
+    this.wt = { ambient: 1, listening: 0, thinking: 0, speaking: 0 };   // eased state weights: states cross-fade instead of jumping
+    this.kick = 0; this.kickAt = 0; this.prev = 0;                      // interrupt pulse
     this.io = new IntersectionObserver((e) => {
       this.visible = e[0].isIntersecting;
       if (this.visible) this.loop(); else { cancelAnimationFrame(this.raf); this.raf = 0; }
@@ -27,6 +34,8 @@ export class DotWave {
   }
   start() { this.io.observe(this.cv); this.ro.observe(this.cv); document.addEventListener('visibilitychange', this.onVis); this.loop(); return this; }
   stop() { this.io.disconnect(); this.ro.disconnect(); document.removeEventListener('visibilitychange', this.onVis); cancelAnimationFrame(this.raf); this.raf = 0; }
+  /** a short, restrained ring that travels outward from the centre (used when the visitor interrupts the agent) */
+  pulse() { this.kickAt = performance.now(); this.kick = 1; }
   loop() {
     if (this.raf || !this.visible || document.hidden) return;
     const step = (now) => {
@@ -41,18 +50,31 @@ export class DotWave {
   draw(now) {
     const { c, w, h } = fit(this.cv), g = this.gap, cols = Math.max(2, Math.floor(w / g)), rows = Math.max(3, Math.floor(h / g) | 1);
     const ox = (w - (cols - 1) * g) / 2, oy = (h - (rows - 1) * g) / 2, mid = (rows - 1) / 2;
-    const state = this.getState(), t = reduce() ? 0 : (now - this.t0) / 1000;
-    this.lv += (clamp(this.getLevel()) - this.lv) * 0.35;           // light smoothing of the real signal
-    const lv = this.lv;
+    const rm = reduce(), el = (now - this.t0) / 1000, t = rm ? 0 : (el % LOOP);          // wrapped clock: exact period, invisible wrap
+    const dt = Math.min(0.1, Math.max(0, (now - (this.prev || now)) / 1000)); this.prev = now;
+    const k = rm ? 1 : 1 - Math.exp(-dt * 7);                                              // ease the state weights (about 0.3 s)
+    const state = this.getState(); let tot = 0;
+    for (const n of ['ambient', 'listening', 'thinking', 'speaking']) { this.wt[n] += ((n === state ? 1 : 0) - this.wt[n]) * k; tot += this.wt[n]; }
+    const real = clamp(this.getLevel());                                                   // 0 when there is no signal: the ambient baseline carries the motion
+    this.lv += (real - this.lv) * 0.35;
+    const lv = this.lv, W = this.wt;
+    const ring = this.kick ? clamp((now - this.kickAt) / 650) : 1; if (ring >= 1) this.kick = 0;
     c.clearRect(0, 0, w, h);
     const lime = new Path2D(), cyan = new Path2D(), dim = new Path2D();
     for (let i = 0; i < cols; i++) {
       const u = i / (cols - 1), env = Math.pow(Math.sin(Math.PI * (0.06 + 0.88 * u)), 1.3);
-      let a;                                                          // wave half-height as a fraction of the stage height
-      if (state === 'listening' || state === 'speaking') a = (0.04 + lv * 1.25) * (0.45 + 0.55 * Math.abs(Math.sin(i * 0.33 + t * 3.1))) * env;
-      else if (state === 'thinking') a = (0.05 + 0.2 * (0.5 + 0.5 * Math.sin(i * 0.24 - t * 3.4))) * env;
-      else a = (0.03 + 0.3 * Math.abs(Math.sin(i * 0.19 + t * 1.1) * 0.55 + Math.sin(i * 0.07 - t * 0.7) * 0.45)) * env;
-      const half = clamp(a) * (rows / 2);
+      // ambient: two slow travelling swells; always at least a thin lively band, never flat
+      const amb = 0.07 + 0.17 * (0.5 + 0.5 * Math.sin(i * 0.19 + t * 2 * W0 + 0.8 * Math.sin(t * W0 + i * 0.05)))
+                        * (0.55 + 0.45 * Math.sin(i * 0.07 - t * W0 + 1.3));
+      // listening / speaking: the ambient baseline plus the real signal on top of a fast shimmer
+      const shim = 0.45 + 0.55 * Math.abs(Math.sin(i * 0.33 + t * 6 * W0));
+      const live = amb * 0.8 + lv * 1.25 * shim;
+      const spk = amb * 0.8 + lv * 1.3 * (0.4 + 0.6 * Math.abs(Math.sin(i * 0.21 - t * 5 * W0))) + 0.03 * Math.sin(i * 0.5 + t * 7 * W0);
+      // thinking: a calm pulse with a dot-wave travelling across, clearly unlike the other states
+      const thk = 0.07 + 0.2 * (0.5 + 0.5 * Math.sin(i * 0.24 - t * 7 * W0)) * (0.7 + 0.3 * Math.sin(t * 2 * W0));
+      let a = (amb * W.ambient + live * W.listening + thk * W.thinking + spk * W.speaking) / (tot || 1);
+      if (this.kick) a += 0.16 * Math.exp(-Math.pow((Math.abs(u - 0.5) * 2 - ring) / 0.12, 2)) * (1 - ring * 0.6);   // soft ring going out from the centre
+      const half = clamp(a * env + 0.02) * (rows / 2);
       for (let j = 0; j < rows; j++) {
         const d = Math.abs(j - mid), v = clamp(1 - (d - half) / 2.2), x = ox + i * g, y = oy + j * g;
         const r = g * (0.06 + 0.27 * v);

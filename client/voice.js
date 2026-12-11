@@ -1,7 +1,8 @@
 // AUDÉ voice page: Ready -> Live -> Ended. Every conversation is its own session; nothing is carried over from the text chat.
 import { VoiceCall } from './call.js';
 import { DotWave } from './viz.js';
-import { $, el, toast, fmt, renderText, fades } from './ui.js';
+import { $, el, toast, fmt, renderText } from './ui.js';
+import { link } from './transition.js';
 
 const st = { call: null, vizState: 'ambient', last: {} };
 const AGENT_TEXT = { idle: 'Connected', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking…', interrupted: 'Interrupted' };
@@ -24,12 +25,17 @@ function syncEmpty() { $('empty').hidden = !!msgs.querySelector('.turn'); }
 function clearTranscript() { msgs.textContent = ''; st.last = {}; $('transNote').textContent = ''; syncEmpty(); }
 function turn(role) {
   const t = el('article', `turn ${role}`), body = el('div', 'body');
+  const follow = nearBottom();
   t.append(el('div', 'who', role === 'user' ? 'You' : 'AUDÉ'), body); msgs.append(t); syncEmpty();
-  const sc = $('trans'); sc.scrollTop = sc.scrollHeight;
+  if (follow) toBottom();
   return { t, body };
 }
 const flag = (tr, text) => tr.t.append(el('span', 'flag', text));
-const scrollTrans = () => { const sc = $('trans'); if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160) sc.scrollTop = sc.scrollHeight; };
+// the transcript grows down the page; follow it only while the visitor is already at the bottom (so reading earlier lines is never interrupted)
+const doc = document.documentElement;
+const nearBottom = () => doc.scrollHeight - (window.scrollY + window.innerHeight) < 220;
+const toBottom = () => window.scrollTo({ top: doc.scrollHeight, behavior: 'instant' });
+const scrollTrans = () => { if (nearBottom()) toBottom(); };
 
 const wave = new DotWave($('wave'), {
   getState: () => st.vizState,
@@ -55,7 +61,7 @@ async function start() {
       if (dropped) { live[role]?.t.remove(); delete live[role]; syncEmpty(); return; }
       let tr = live[role];
       if (!tr) { tr = turn(role); tr.t.classList.add('interim'); live[role] = tr; }
-      renderText(tr.body, text); scrollTrans();
+      const follow = nearBottom(); renderText(tr.body, text); if (follow) toBottom();
       if (final) { tr.t.classList.remove('interim'); delete live[role]; st.last[role] = { tr, text }; }
     },
     onInterrupted: (heard) => {
@@ -64,7 +70,7 @@ async function start() {
       last.tr.body.textContent = heard;
       const rest = last.text.startsWith(heard) ? last.text.slice(heard.length) : '';
       if (rest.trim()) last.tr.body.append(el('span', 'cut', rest));
-      stage('interrupted', 'Interrupted', 'Go ahead, I’m listening.');
+      wave.pulse(); stage('interrupted', 'Interrupted', 'Go ahead, I’m listening.');
     },
     onEnd: (reason) => {                                          // user pressed End, or a limit / error closed the session
       clearInterval(tick); st.call = null; muted = false;
@@ -78,7 +84,7 @@ async function start() {
       $('transNote').textContent = n ? `${n} message${n === 1 ? '' : 's'}` : '';
       $('empty').textContent = 'No speech was transcribed in this conversation.'; syncEmpty();
       phase('ended'); setConn('', 'Conversation ended');
-      stage('idle', 'Conversation ended', reason || `It lasted ${fmt((performance.now() - t0) / 1000)}. Your transcript is on the right and stays here until you leave or start another conversation.`);
+      stage('idle', 'Conversation ended', reason || `It lasted ${fmt((performance.now() - t0) / 1000)}. Your transcript is below and stays here until you leave or start another conversation.`);
       $('againBtn').disabled = false; $('againBtn').focus();
     },
   });
@@ -109,5 +115,5 @@ async function start() {
 $('startBtn').onclick = start;
 $('againBtn').onclick = start;
 window.addEventListener('pagehide', () => st.call?.end());      // leaving the page closes the session
-fades($('trans'));
+link($('chatLink'), { dir: 'voice-chat', before: () => st.call?.end() });   // the call is ended first; the animation is only presentation
 phase('ready'); setConn('', 'Not connected'); syncEmpty();
