@@ -1,0 +1,35 @@
+/* AUDÉ voice page. Tokens from brand.css, header and transcript turns from app.css. */
+.vgrid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr);gap:16px;padding:14px var(--pad) 14px}
+.vstage{position:relative;border-radius:12px;overflow:hidden;background:var(--forest);color:#fff;display:flex;flex-direction:column;min-height:0}
+.vstage canvas{flex:1;min-height:0;width:100%;display:block}
+.stage-top{position:absolute;top:14px;left:14px;right:14px;display:flex;justify-content:space-between;gap:8px;pointer-events:none}
+.tag.lime{color:var(--lime);border-color:rgba(217,245,98,.5);font-variant-numeric:tabular-nums;background:rgba(17,42,31,.7)}
+.stage-bottom{flex:none;padding:6px 18px 22px;text-align:center}
+.state{margin:0;font-size:clamp(24px,3vw,38px);font-weight:300;letter-spacing:-.015em}
+.hint{margin:6px auto 16px;max-width:34em;font-size:14px;color:rgba(255,255,255,.65);min-height:1.4em}
+.vctl{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.rbtn{display:inline-flex;align-items:center;gap:9px;padding:11px 22px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.06);color:#fff;font-size:14px;font-weight:500;transition:background .2s}
+.rbtn:hover{background:rgba(255,255,255,.16)}
+.rbtn .slash{display:none}.rbtn[aria-pressed=true]{background:#fff;color:var(--forest)}.rbtn[aria-pressed=true] .slash{display:inline}
+.rbtn.end{background:var(--lime);border-color:var(--lime);color:var(--forest)}.rbtn.end:hover{background:#e6ff7a}
+.btn.ghost.dk{color:#fff;border-color:rgba(255,255,255,.4)}.btn.ghost.dk:hover{background:#fff;color:var(--forest)}
+.btn:disabled{opacity:.6;cursor:default}
+/* transcript panel */
+.vpanel{display:flex;flex-direction:column;min-height:0;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.45)}
+.vhead{flex:none;display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:16px 20px 12px;border-bottom:1px solid var(--line)}
+.vhead h2{margin:0;font-size:12px;letter-spacing:.14em;text-transform:uppercase;font-weight:500;color:var(--muted)}
+.vhead span{font-size:12px;color:var(--muted)}
+.vtrans{flex:1;min-height:0;overflow-y:auto;padding:4px 20px 10px}
+.vtrans .turn{padding:16px 0}
+.vtrans .turn.user .body{font-size:17px}
+.vtrans .turn.assistant .body{font-size:15.5px}
+.empty{margin:20px 0;color:var(--muted);font-size:14px}
+.vfine{flex:none;margin:0;padding:10px 20px 14px;font-size:12px;color:var(--muted);border-top:1px solid var(--line)}
+.flag{display:block;margin-top:6px;font-size:12px;color:var(--muted);font-style:italic}
+/* the phase decides what is shown */
+body[data-phase=ready] .vpanel .vtrans .turns:empty{display:none}
+@media (max-width:980px){
+  .vgrid{grid-template-columns:1fr;grid-template-rows:minmax(300px,48%) minmax(0,1fr);gap:12px;padding-top:10px}
+  .stage-bottom{padding-bottom:16px}.hint{margin-bottom:12px}
+}
+@media (max-width:480px){.btn{font-size:14px}.vctl{gap:8px}}

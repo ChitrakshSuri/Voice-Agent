@@ -24,34 +24,54 @@ def test_backend_serves_no_frontend(client):
     assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_home_page_is_the_landing_and_links_to_the_assistant():
+def test_home_page_offers_voice_and_text_as_separate_pages():
     home = (CLIENT / "index.html").read_text()
-    assert 'href="call"' in home and 'href="chat"' in home  # call and chat buttons
-    page = (CLIENT / "assistant.html").read_text()
-    assert 'src="main.js"' in page and 'href="app.css"' in page
+    assert 'href="voice"' in home and 'href="chat"' in home and "Talk to AUDÉ" in home and "Chat with AUDÉ" in home
+    assert "Explore my work" not in home and "projects-grid" not in home  # AUDÉ is not a second portfolio
+    assert 'href="https://www.chitrakshsuri.in/"' in home  # one simple link to the real portfolio
+    assert 'href="brand.css"' in home and 'src="home.js"' in home
+    for page, script in (("chat.html", "chat-page.js"), ("voice.html", "voice.js")):
+        assert f'src="{script}"' in (CLIENT / page).read_text()
     assert (CLIENT / "call.html").exists()  # the old minimal call page stays as a debug client
 
 
 def test_pages_link_the_stylesheet_and_script():
     call = (CLIENT / "call.html").read_text()
     assert 'href="style.css"' in call and 'src="app.js"' in call
-    for name in ("style.css", "app.js", "app.css", "main.js", "chat.js", "call.js", "store.js", "widget.js",
-                 "player.js", "resampler.js", "audio-worklet.js"):
-        assert (CLIENT / name).exists()
+    for name in ("style.css", "app.js", "app.css", "voice.css", "brand.css", "home.css", "home.js", "viz.js", "ui.js", "chat-page.js", "voice.js",
+                 "chat.js", "call.js", "store.js", "widget.js", "player.js", "resampler.js", "audio-worklet.js"):
+        assert (CLIENT / name).exists(), name
 
 
-def test_every_element_id_main_js_uses_exists_in_the_assistant_page():
-    html = (CLIENT / "assistant.html").read_text()
-    js = (CLIENT / "main.js").read_text()
-    wanted = set(re.findall(r"\$\('([A-Za-z]+)'\)", js)) | set(re.findall(r"\[\s*'(\w+)'\s*,\s*'(\w+)'\s*\]", js) and [])
-    missing = {i for i in wanted if f'id="{i}"' not in html}
-    assert not missing, missing
+def _ids(js_name, html_name):
+    html = (CLIENT / html_name).read_text()
+    wanted = set(re.findall(r"\$\('([A-Za-z0-9]+)'\)", (CLIENT / js_name).read_text())) | set(re.findall(r"\$\('([A-Za-z0-9]+)'\)", (CLIENT / "ui.js").read_text()))
+    return {i for i in wanted if f'id="{i}"' not in html}
 
 
-def test_assistant_page_is_csp_friendly_and_never_injects_html():
-    html = (CLIENT / "assistant.html").read_text()
-    assert "<script>" not in html and " onclick=" not in html and 'style="' not in html  # CSP: script-src/style-src 'self'
-    for name in ("main.js", "chat.js", "call.js", "store.js"):
+def test_every_element_id_each_page_script_uses_exists_in_its_page():
+    assert not _ids("chat-page.js", "chat.html")
+    assert not _ids("voice.js", "voice.html")
+
+
+def test_text_chat_has_no_voice_and_voice_does_not_start_by_itself():
+    chat_js = (CLIENT / "chat-page.js").read_text()
+    chat_html = (CLIENT / "chat.html").read_text()
+    # starting a text chat must never touch the microphone or the voice socket
+    assert "call.js" not in chat_js and "getUserMedia" not in chat_js and "VoiceCall" not in chat_js and "/ws" not in chat_js
+    assert 'id="wave"' not in chat_html and 'id="startBtn"' not in chat_html
+    voice_js = (CLIENT / "voice.js").read_text()
+    # the voice page asks for the microphone only inside start(), which only the buttons call; the old shared-context hooks are gone
+    assert voice_js.count("call.start(") == 1 and "$('startBtn').onclick = start" in voice_js
+    assert "store.js" not in voice_js and "conv." not in voice_js and "seed_context" not in voice_js and "history:" not in voice_js
+    assert "location.href" not in voice_js and "location.assign" not in voice_js  # ending a call never navigates away
+
+
+def test_assistant_pages_are_csp_friendly_and_never_inject_html():
+    for page in ("chat.html", "voice.html", "index.html"):
+        html = (CLIENT / page).read_text()
+        assert "<script>" not in html and " onclick=" not in html and 'style="' not in html, page  # CSP: script-src/style-src 'self'
+    for name in ("chat-page.js", "chat.js", "call.js", "store.js", "viz.js", "home.js", "ui.js", "voice.js"):
         src = (CLIENT / name).read_text()
         assert "innerHTML" not in src and "insertAdjacentHTML" not in src and "eval(" not in src, name  # model output is untrusted
 

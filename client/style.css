@@ -166,3 +166,21 @@ body[data-agent="interrupted"] .status-value { background: var(--pink); }
 
 .line .cut { opacity: .4; text-decoration: line-through; }
 .line.interrupted { border-style: dashed; }
+
+/* ---- home page: fuller layout, centred footer, responsive ---- */
+.home .app { max-width: 1120px; }
+.hero-home { gap: 16px; padding: 3vh 0 28px; }
+.home .stage { transform-origin: top center; }
+.home .foot { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; padding: 18px 0 8px; border-top: 2px solid rgba(29,26,34,.12); }
+.flinks { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
+.flinks a { color: var(--ink); font-weight: 700; text-decoration: none; border-bottom: 2px solid var(--orange); }
+.flinks a:hover { background: var(--yellow); }
+.home .tip { color: var(--muted); font-size: .85rem; max-width: 60ch; }
+@media (max-width: 640px) {
+  .app { padding: 14px 16px 10px; }
+  .hero-home { padding-top: 1vh; }
+  .home .stage { transform: scale(.8); margin: -18px 0; }
+  .ctas { width: 100%; }
+  .ctas .cta { flex: 1 1 100%; text-align: center; font-size: 1.1rem; padding: 13px 20px; }
+  .steps { gap: 8px; } .steps li { font-size: .9rem; padding: 6px 10px; }
+}

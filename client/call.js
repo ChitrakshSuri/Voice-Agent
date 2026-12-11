@@ -33,6 +33,9 @@ export class VoiceCall {
       await this.ctx.resume();
       await this.ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
       this.player = new PcmPlayer(this.ctx, { sampleRate: 16000 });
+      // a tap on the agent's output (real level of what is audible; the player itself is untouched)
+      this.an = this.ctx.createAnalyser(); this.an.fftSize = 512; this.anBuf = new Uint8Array(this.an.fftSize);
+      this.player.output.connect(this.an);
       this.player.onPlaybackStart = (gen, t) => this.send({
         type: 'playback_started', generation_id: this.genHeader ? gen : undefined, rtt_ms: this.lastRtt ?? undefined,
         audible_in_ms: Math.round(t.audibleInMs), receive_to_start_ms: Math.round(t.receiveToStartMs), stale_dropped: this.gens.stale,
@@ -60,6 +63,15 @@ export class VoiceCall {
     this.cb.onLevel?.(this.level);
     this.level *= 0.85;
     this.raf = requestAnimationFrame(() => this.levelLoop());
+  }
+
+  /** real signal levels, 0..1 */
+  micLevel() { return this.muted ? 0 : this.level; }
+  outLevel() {
+    if (!this.an) return 0;
+    this.an.getByteTimeDomainData(this.anBuf);
+    let sum = 0; for (let i = 0; i < this.anBuf.length; i++) { const v = (this.anBuf[i] - 128) / 128; sum += v * v; }
+    return Math.min(1, Math.sqrt(sum / this.anBuf.length) * 3.2);
   }
 
   send(obj) { if (this.active && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj)); }
@@ -173,19 +185,25 @@ export class VoiceCall {
     }
   }
 
+  /** Ends the conversation. Idempotent; safe in any state (connecting, listening, thinking, speaking). `reason` is shown to the visitor. */
   end(reason = null, code = null) {
     if (!this.active) return;
     this.teardown();
+    this.ended = true;
     this.cb.onEnd?.(reason, code);
   }
 
+  /** Orderly shutdown: stop capturing first, silence playback, then close the socket (the server cancels its LLM / TTS / STT work when it sees the close). */
   teardown() {
     this.active = false;
     clearInterval(this.pingTimer); clearTimeout(this.reconnectTimer); cancelAnimationFrame(this.raf);
-    if (this.ws) { this.ws.onopen = this.ws.onmessage = this.ws.onclose = this.ws.onerror = null; try { this.ws.close(1000); } catch { /* closed */ } }
-    if (this.node) { this.node.port.onmessage = null; this.node.disconnect(); }
-    this.player?.flush();
-    this.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
-    if (this.ctx && this.ctx.state !== 'closed') this.ctx.close().catch(() => {});
+    if (this.node) { this.node.port.onmessage = null; try { this.node.disconnect(); } catch { /* gone */ } }   // 1. no more microphone frames
+    this.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });                                   //    the microphone is released
+    this.player?.flush();                                                                                      // 2. the agent goes quiet at once
+    if (this.ws) {                                                                                             // 3. close the session on the server
+      this.ws.onopen = this.ws.onmessage = this.ws.onclose = this.ws.onerror = null;
+      try { this.ws.close(1000, 'client_end'); } catch { /* already closed */ }
+    }
+    if (this.ctx && this.ctx.state !== 'closed') this.ctx.close().catch(() => {});                              // 4. release the audio hardware
   }
 }
